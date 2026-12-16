@@ -5,9 +5,10 @@
 <h1 align="center">OctoCoder</h1>
 
 <p align="center">
-  <strong>A desktop chatbot with tools, for your own local model.</strong><br>
-  Tools, MCP servers, agents that delegate to each other, and automations, all talking to an
-  OpenAI-compatible server you run yourself.
+  <strong>A desktop app where AI agents work together, on your own local model.</strong><br>
+  A team of agents (engineer, tech lead, product owner and more) that delegate to each other and
+  work in your folders with tools, MCP servers and automations, all talking to an OpenAI-compatible
+  server you run yourself, or to Claude Code.
 </p>
 
 <p align="center">
@@ -140,6 +141,9 @@ only its own platform's binary. Building a `.dmg` needs macOS.
 - **Limits per reply** instead of a round counter, with loop and stall detection (see [Budgets](#budgets-and-runaway-protection)).
 - **Agent memory** that persists between chats (see [Memory](#memory)).
 - **Images:** attach pictures to a message, and the agent can see images from files and tools (see [Images](#images)).
+- **Languages:** the interface is in English, Portuguese (Portugal), Ukrainian, Spanish, French and German
+  (Settings → *Language*; by default it follows the system language). The translations may not be fully
+  accurate; if you find a mistake, please open an issue or send a fix.
 
 ## Images
 
