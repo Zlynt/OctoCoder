@@ -21,6 +21,10 @@ asarUnpack:
   - node_modules/esbuild/**
   - node_modules/@esbuild/**
 
+# macOS: re-signs the app with the OctoCoder certificate when MAC_SIGN_IDENTITY is set (CI does, from
+# the repository secrets), so every build has the same identity. See scripts/sign-mac.cjs.
+afterSign: scripts/sign-mac.cjs
+
 mac:
   category: public.app-category.developer-tools
   artifactName: ${productName}-${version}-${arch}-mac.${ext} # zip; the dmg sets its own below
@@ -28,8 +32,9 @@ mac:
   # Ship only macOS esbuild binaries (others may be in node_modules from cross-builds).
   files:
     - '!node_modules/@esbuild/{win32,linux}-*/**'
-  # "-" = ad-hoc signature: runs on this Mac without an Apple Developer account. To share the
-  # app with others, set your "Developer ID Application" identity and notarize instead.
+  # "-" = ad-hoc signature first; scripts/sign-mac.cjs (afterSign) then re-signs it with the
+  # self-signed OctoCoder certificate when one is available. Neither is a notarized Developer ID, so
+  # a downloaded copy still needs "Open Anyway" once (System Settings → Privacy & Security).
   identity: '-'
   # Hardened runtime is only needed for notarization; with an ad-hoc signature it can block launch.
   hardenedRuntime: false

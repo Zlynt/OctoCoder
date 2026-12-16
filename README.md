@@ -57,9 +57,26 @@ configs in `~/.octocoder` (or wherever Settings points).
 
 Packaging is configured in `electron-builder.yml`:
 
-- **Signing:** the app is signed *ad hoc* (`identity: '-'`). It runs on the Mac that built it with
-  no Apple account. Copied to another Mac, macOS blocks it as unverified. To open it there anyway,
-  right-click the app and choose **Open**, or run `xattr -dr com.apple.quarantine /Applications/OctoCoder.app`.
+- **Signing:** a local build is signed *ad hoc* (`identity: '-'`). It runs on the Mac that built it
+  with no Apple account. CI then re-signs it with the self-signed **OctoCoder certificate** (see
+  below), so every release has the same identity.
+- **Opening a downloaded copy:** neither signature is a notarized Apple Developer ID, so macOS blocks
+  a copy downloaded with a browser. Open it once with System Settings → Privacy & Security →
+  **Open Anyway**, or run `xattr -dr com.apple.quarantine /Applications/OctoCoder.app`. Updates
+  installed by the app itself are not blocked.
+- **The OctoCoder certificate:** with one certificate for every build, macOS keeps the app's
+  permissions (folder access) across updates, and the updater only installs an update signed with
+  the same certificate as the running copy. To set it up, once:
+  1. `sh scripts/make-signing-cert.sh` creates it in `~/OctoCoder-signing` (keep that folder safe
+     and backed up; never commit it).
+  2. Store it as the GitHub secrets `MAC_CERT_P12` and `MAC_CERT_PASSWORD` with the two commands
+     the script prints.
+
+  CI imports it into a temporary keychain and sets `MAC_SIGN_IDENTITY`; `scripts/sign-mac.cjs`
+  (electron-builder's `afterSign` hook) re-signs the app with it before the `.dmg` and `.zip` are
+  made. Without the secrets the app stays signed ad hoc. Losing the certificate means a new identity:
+  installed copies then refuse updates and must be reinstalled by hand. To sign a local build, set
+  `MAC_SIGN_IDENTITY` to the certificate's SHA-1 after importing the `.p12` into your keychain.
 - **Distributing to others:** you need an Apple Developer ID. In `electron-builder.yml`, set
   `mac.identity` to your "Developer ID Application" certificate, set `hardenedRuntime: true` and
   `notarize: true`, then build with the `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID`

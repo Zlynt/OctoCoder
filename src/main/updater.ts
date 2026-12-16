@@ -351,6 +351,16 @@ export class Updater {
     const appPath = path.join(dir, bundle)
     // A damaged or tampered bundle fails here, before it replaces the working app.
     await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', appPath])
+    // Signed with the OctoCoder certificate (scripts/sign-mac.cjs): the update must be signed by the
+    // same certificate as this copy, so a release signed by anyone else is never installed.
+    const requirement = await designatedRequirement(macBundle())
+    if (requirement) {
+      try {
+        await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', '-R', `=${requirement}`, appPath])
+      } catch {
+        throw new Error('the update is not signed with the same certificate as this copy of OctoCoder')
+      }
+    }
     return appPath
   }
 
@@ -364,6 +374,22 @@ export class Updater {
   private update(patch: Partial<UpdateState>): void {
     this.state = { ...this.state, ...patch }
     this.onChange(this.snapshot())
+  }
+}
+
+/**
+ * The rule macOS identifies an app by, when it is signed with a certificate
+ * ('identifier "com.octocoder.app" and certificate leaf = H"…"'). An ad hoc signed app has only an
+ * implicit rule naming its own hash, which no other build can meet: then undefined, and the update
+ * that first brings the certificate is accepted on the strength of the checks above.
+ */
+async function designatedRequirement(bundle: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await run('/usr/bin/codesign', ['-d', '-r-', bundle])
+    const requirement = /^designated => (.+)$/m.exec(stdout)?.[1]?.trim()
+    return requirement && requirement.includes('certificate') ? requirement : undefined
+  } catch {
+    return undefined
   }
 }
 
