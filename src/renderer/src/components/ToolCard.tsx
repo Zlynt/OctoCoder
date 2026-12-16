@@ -8,6 +8,7 @@ import {
   Cookie,
   Hourglass,
   Link,
+  Network,
   Images,
   ExternalLink,
   MousePointerClick,
@@ -69,6 +70,7 @@ const ICONS: Record<string, typeof Wrench> = {
   browser_screenshot: Camera,
   browser_images: Images,
   browser_url: Link,
+  browser_network: Network,
   browser_cookie: Cookie,
   browser_cookies: Cookie,
   browser_eval: Code
