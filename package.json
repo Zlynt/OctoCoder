@@ -7,7 +7,9 @@
     "name": "Ivan Teixeira",
     "email": "contact@ivanft.com"
   },
+  "homepage": "https://github.com/Zlynt/OctoCoder",
   "main": "out/main/index.js",
+  "desktopName": "octocoder.desktop",
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
@@ -17,7 +19,12 @@
     "readme-logo": "node scripts/build-readme-logo.cjs",
     "postinstall": "node scripts/brand-electron.cjs",
     "pack:mac": "npm run build && electron-builder --mac --dir",
-    "dist:mac": "npm run build && electron-builder --mac"
+    "dist:mac": "npm run build && electron-builder --mac",
+    "pack:win": "npm run build && node scripts/fetch-esbuild.cjs win32-x64 && electron-builder --win --x64 --dir",
+    "dist:win": "npm run build && node scripts/fetch-esbuild.cjs win32-x64 && electron-builder --win --x64",
+    "pack:linux": "npm run build && node scripts/fetch-esbuild.cjs linux-x64 && electron-builder --linux --x64 --dir",
+    "dist:linux": "npm run build && node scripts/fetch-esbuild.cjs linux-x64 && electron-builder --linux --x64",
+    "dist:linux:arm64": "npm run build && node scripts/fetch-esbuild.cjs linux-arm64 && electron-builder --linux --arm64"
   },
   "license": "SEE LICENSE IN LICENSE.md",
   "dependencies": {

@@ -1,4 +1,5 @@
-# Packaging config for electron-builder. Build with: npm run dist:mac
+# Packaging config for electron-builder.
+# Build with: npm run dist:mac, npm run dist:win or npm run dist:linux
 appId: com.octocoder.app
 productName: OctoCoder
 copyright: Copyright © 2026 OctoCoder
@@ -24,6 +25,9 @@ mac:
   category: public.app-category.developer-tools
   artifactName: ${productName}-${version}-${arch}-mac.${ext} # zip; the dmg sets its own below
   icon: build/icon.icns
+  # Ship only macOS esbuild binaries (others may be in node_modules from cross-builds).
+  files:
+    - '!node_modules/@esbuild/{win32,linux}-*/**'
   # "-" = ad-hoc signature: runs on this Mac without an Apple Developer account. To share the
   # app with others, set your "Developer ID Application" identity and notarize instead.
   identity: '-'
@@ -41,3 +45,42 @@ mac:
 dmg:
   title: OctoCoder
   artifactName: ${productName}-${version}-${arch}.${ext}
+
+win:
+  icon: build/icon.png # converted to .ico by electron-builder
+  files:
+    - '!node_modules/@esbuild/{darwin,linux}-*/**'
+  # Unsigned: Windows SmartScreen warns on first launch ("More info" → "Run anyway").
+  target:
+    - target: nsis
+    - target: zip
+  artifactName: ${productName}-${version}-${arch}-win.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  artifactName: ${productName}-${version}-${arch}-setup.${ext}
+
+linux:
+  icon: build/icon.png
+  executableName: octocoder
+  category: Development
+  synopsis: Desktop chatbot with tool use for local models
+  maintainer: Ivan Teixeira <contact@ivanft.com>
+  files:
+    - '!node_modules/@esbuild/{darwin,win32}-*/**'
+  # .deb for Ubuntu and Debian; AppImage runs on most other distributions too.
+  target:
+    - target: deb
+    - target: AppImage
+  artifactName: ${productName}-${version}-${arch}.${ext}
+  # .desktop file named after desktopName in package.json, so docks match it to the window.
+  syncDesktopName: true
+
+deb:
+  # Tools call git (file listing, checkpoints) and patch (edit_file).
+  recommends:
+    - git
+    - patch

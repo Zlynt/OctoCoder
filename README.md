@@ -69,6 +69,39 @@ Packaging is configured in `electron-builder.yml`:
 - **esbuild:** its binary is unpacked from `app.asar`, because tool files are compiled with esbuild
   at runtime.
 
+### Package for Windows
+
+```bash
+npm run dist:win    # dist/OctoCoder-<version>-x64-setup.exe (installer) and a portable -win.zip
+npm run pack:win    # only dist/win-unpacked (faster, for testing)
+```
+
+- **Unsigned:** the first launch shows a SmartScreen warning; choose **More info → Run anyway**.
+  To sign it, set `CSC_LINK` and `CSC_KEY_PASSWORD` to your code-signing certificate before building.
+- **`edit_file`** needs a `patch` command on `PATH`. Git for Windows includes one in
+  `C:\Program Files\Git\usr\bin`; add that folder to `PATH`. `git` must be on `PATH` for checkpoints.
+
+### Package for Linux (Ubuntu, Debian and others)
+
+```bash
+npm run dist:linux        # dist/OctoCoder-<version>-amd64.deb and -x86_64.AppImage
+npm run dist:linux:arm64  # the same for 64-bit ARM
+npm run pack:linux        # only dist/linux-unpacked (faster, for testing)
+```
+
+- **Ubuntu and Debian:** install the `.deb` with `sudo apt install ./OctoCoder-<version>-amd64.deb`.
+  apt installs its dependencies and also the recommended `git` and `patch`, which the tools use.
+- **Other distributions:** make the `.AppImage` executable (`chmod +x`) and run it. On Ubuntu 24.04
+  and later, AppArmor blocks Electron's sandbox inside an AppImage; use the `.deb` there (it installs
+  an AppArmor profile), or start the AppImage with `--no-sandbox`.
+
+### Building on any OS
+
+All three platforms can be built from macOS, Windows or Linux. Each `dist:*` script first runs
+`scripts/fetch-esbuild.cjs`, which downloads the esbuild binary for the target platform into
+`node_modules/@esbuild` (`npm install` only fetches the one for your own computer). Each build ships
+only its own platform's binary. Building a `.dmg` needs macOS.
+
 ### App name and icon
 
 - **Icon:** the source is `build/icon.svg`. After editing it, run `npm run icons` to regenerate
