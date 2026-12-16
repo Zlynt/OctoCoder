@@ -2,6 +2,7 @@ import { Download, ExternalLink, Loader2, RefreshCw } from 'lucide-react'
 import type { UpdateState } from '@shared/types'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
+import { Markdown } from '@/components/Markdown'
 import { Switch } from '@/components/ui/switch'
 import { formatTime, useUpdateState } from '@/lib/live'
 import { useI18n } from '@/lib/i18n'
@@ -50,25 +51,66 @@ export function UpdateButton() {
   )
 }
 
-/** The Updates block in Settings → General. */
+/** Settings → Updates: the running version, checking by hand, the update found, and automatic updates. */
 export function UpdateSettings({ automatic, onAutomaticChange }: { automatic: boolean; onAutomaticChange: (on: boolean) => void }) {
   const { t } = useI18n()
   const state = useUpdateState()
   const action = useUpdateAction(state)
   if (!state) return null
+  const latest = state.latest
+  const busy = state.status === 'checking' || state.status === 'downloading' || state.status === 'installing'
 
   const status =
     state.status === 'checking'
       ? t('Checking for updates…')
       : state.status === 'up-to-date'
         ? t('Up to date (checked {time})', { time: formatTime(state.checkedAt) })
-        : state.status === 'ready'
-          ? t('Version {version} is downloaded and installs when OctoCoder quits.', { version: state.latest?.version ?? '' })
-          : ''
+        : state.status === 'ready' && latest
+          ? t('Version {version} is downloaded and installs when OctoCoder quits.', { version: latest.version })
+          : latest
+            ? t('Version {version} is available', { version: latest.version })
+            : ''
 
   return (
-    <div className="space-y-2 rounded-lg border px-3 py-2 sm:col-span-2">
-      <div className="flex items-center justify-between gap-4">
+    <div className="space-y-4">
+      <div className="flex items-center gap-4 rounded-lg border px-4 py-3">
+        <div className="text-4xl">🐙</div>
+        <div className="min-w-0 flex-1">
+          <div className="font-semibold">OctoCoder</div>
+          <div className="font-mono text-sm">{t('Version {version}', { version: state.currentVersion })}</div>
+          {status && <div className="text-xs text-muted-foreground">{status}</div>}
+        </div>
+        <Button variant="outline" disabled={busy} onClick={() => void window.octo.checkForUpdates()}>
+          <RefreshCw className={state.status === 'checking' ? 'animate-spin' : ''} /> {t('Check for updates')}
+        </Button>
+      </div>
+
+      {latest && (
+        <div className="space-y-2 rounded-lg border px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="flex-1 text-sm font-medium">{t('What’s new in {version}', { version: latest.version })}</span>
+            {action?.run && (
+              <Button size="sm" onClick={action.run}>
+                <action.icon /> {action.label}
+              </Button>
+            )}
+            {action?.busy && (
+              <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                <Loader2 className="size-3.5 animate-spin" /> {action.label}
+              </span>
+            )}
+          </div>
+          {latest.notes.trim() && (
+            <div className="max-h-56 overflow-y-auto text-sm">
+              <Markdown text={latest.notes} />
+            </div>
+          )}
+        </div>
+      )}
+
+      {state.error && <p className="text-xs text-red-500">{state.error}</p>}
+
+      <div className="flex items-center justify-between gap-4 rounded-lg border px-4 py-3">
         <div>
           <Label>{t('Update automatically')}</Label>
           <p className="text-xs text-muted-foreground">
@@ -77,30 +119,6 @@ export function UpdateSettings({ automatic, onAutomaticChange }: { automatic: bo
         </div>
         <Switch checked={automatic} onCheckedChange={onAutomaticChange} />
       </div>
-      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-        <span className="font-mono">{t('Version {version}', { version: state.currentVersion })}</span>
-        {status && <span>· {status}</span>}
-        <span className="flex-1" />
-        {action?.run && (
-          <Button size="sm" variant="outline" onClick={action.run}>
-            <action.icon /> {action.label}
-          </Button>
-        )}
-        {action?.busy && (
-          <span className="flex items-center gap-1">
-            <Loader2 className="size-3.5 animate-spin" /> {action.label}
-          </span>
-        )}
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={state.status === 'checking' || state.status === 'downloading' || state.status === 'installing'}
-          onClick={() => void window.octo.checkForUpdates()}
-        >
-          <RefreshCw className={state.status === 'checking' ? 'animate-spin' : ''} /> {t('Check now')}
-        </Button>
-      </div>
-      {state.error && <p className="text-xs text-red-500">{state.error}</p>}
     </div>
   )
 }

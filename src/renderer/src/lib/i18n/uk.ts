@@ -395,7 +395,6 @@ export const uk: Dictionary = {
   "Update automatically": "Оновлювати автоматично",
   "Checks GitHub for new versions every few hours and downloads them in the background.": "Кожні кілька годин перевіряє нові версії на GitHub і завантажує їх у фоновому режимі.",
   "Version {version}": "Версія {version}",
-  "Check now": "Перевірити зараз",
   "About {app}": "Про {app}",
   "Check for Updates…": "Перевірити оновлення…",
   "Checking for Updates…": "Пошук оновлень…",
@@ -458,5 +457,9 @@ export const uk: Dictionary = {
   "Download": "Завантажити",
   "Later": "Пізніше",
   "OK": "OK",
-  "Could not check for updates": "Не вдалося перевірити оновлення"
+  "Could not check for updates": "Не вдалося перевірити оновлення",
+  "Update Settings…": "Налаштування оновлень…",
+  "Updates": "Оновлення",
+  "Check for updates": "Перевірити оновлення",
+  "What’s new in {version}": "Що нового у {version}"
 }

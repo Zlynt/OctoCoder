@@ -395,7 +395,6 @@ export const pt: Dictionary = {
   "Update automatically": "Atualizar automaticamente",
   "Checks GitHub for new versions every few hours and downloads them in the background.": "Procura novas versões no GitHub a cada poucas horas e transfere-as em segundo plano.",
   "Version {version}": "Versão {version}",
-  "Check now": "Verificar agora",
   "About {app}": "Acerca do {app}",
   "Check for Updates…": "Procurar atualizações…",
   "Checking for Updates…": "A procurar atualizações…",
@@ -458,5 +457,9 @@ export const pt: Dictionary = {
   "Download": "Transferir",
   "Later": "Mais tarde",
   "OK": "OK",
-  "Could not check for updates": "Não foi possível procurar atualizações"
+  "Could not check for updates": "Não foi possível procurar atualizações",
+  "Update Settings…": "Definições de atualização…",
+  "Updates": "Atualizações",
+  "Check for updates": "Procurar atualizações",
+  "What’s new in {version}": "Novidades da {version}"
 }
