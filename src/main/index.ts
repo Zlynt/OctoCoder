@@ -1,0 +1,509 @@
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, Notification, shell } from 'electron'
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import { ChatEngine } from './engine'
+import { CheckpointManager } from './checkpoints'
+import { ImageStore } from './images'
+import { MemoryStore } from './memory'
+import { DEFAULT_BUDGET } from './loopGuard'
+import { ChatStore, SettingsStore } from './store'
+import { listModels } from './llm'
+import type { Tool } from './tools'
+import { McpManager } from './mcp'
+import { McpConfigStore } from './mcpConfig'
+import { McpAuthStore } from './mcpAuth'
+import { ToolLoader } from './toolLoader'
+import { AgentStore } from './agentStore'
+import { AutomationManager } from './automations'
+import { loadShellPath } from './shellPath'
+import { showSplash } from './splash'
+import type {
+  AgentDefinition,
+  ApprovalDecision,
+  QuestionAnswer,
+  AssistantMessage,
+  AutomationDefinition,
+  Chat,
+  ChatEvent,
+  ImageUpload,
+  McpServerConfig,
+  McpState,
+  Settings,
+  ThinkingEffort,
+  AgentHarness,
+  RewindResult
+} from '@shared/types'
+
+const APP_NAME = 'OctoCoder'
+const octoDir = path.join(os.homedir(), '.octocoder')
+const iconPath = path.join(app.getAppPath(), 'resources', 'icon.png')
+
+// Name the app (menus, About panel, notifications) but keep the data folder it always had,
+// so renaming does not orphan settings and automation history. --user-data-dir still wins.
+const userData = app.getPath('userData')
+app.setName(APP_NAME)
+if (!app.commandLine.hasSwitch('user-data-dir')) {
+  app.setPath('userData', path.join(path.dirname(userData), 'octocoder'))
+}
+if (process.platform === 'win32') app.setAppUserModelId('com.octocoder.app')
+
+const DEFAULT_SETTINGS: Settings = {
+  baseUrl: 'http://192.168.0.190:8000/v1',
+  apiKey: '',
+  model: 'Qwen3.5-9B-UD-Q4_K_XL',
+  temperature: 0.7,
+  budget: DEFAULT_BUDGET,
+  contextWindow: 0,
+  autoCompact: 80,
+  workspaceDir: os.homedir(),
+  showReasoning: true,
+  tools: {},
+  toolsDir: path.join(octoDir, 'tools'),
+  mcpConfigDir: path.join(octoDir, 'mcp'),
+  chatsDir: path.join(octoDir, 'chats'),
+  agentsDir: path.join(octoDir, 'agents'),
+  automationsDir: path.join(octoDir, 'automations'),
+  memoryDir: path.join(octoDir, 'memory'),
+  defaultAgentId: 'octocoder',
+  webhookPort: 4777,
+  claudePath: ''
+}
+
+let mainWindow: BrowserWindow | null = null
+let store: ChatStore
+let settings: SettingsStore
+let engine: ChatEngine
+let mcp: McpManager
+let mcpConfig: McpConfigStore
+let mcpAuth: McpAuthStore
+let toolLoader: ToolLoader
+let agentStore: AgentStore
+let automations: AutomationManager
+let memory: MemoryStore
+let checkpoints: CheckpointManager
+let images: ImageStore
+
+const allTools = (): Tool[] => [...toolLoader.tools(), ...mcp.tools()]
+const resolveDir = (dir: string) => path.resolve(dir.replace(/^~(?=$|\/)/, os.homedir()))
+
+const SPLASH_MS = 5000
+
+/** `withSplash`: show only the animated splash for a few seconds, then reveal the app window. */
+function createWindow(withSplash = false): BrowserWindow {
+  const splash = withSplash ? showSplash(SPLASH_MS) : null
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 840,
+    minWidth: 860,
+    minHeight: 520,
+    show: false,
+    backgroundColor: '#09090b',
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    trafficLightPosition: { x: 16, y: 16 },
+    title: APP_NAME,
+    icon: iconPath, // Windows/Linux window and taskbar icon; macOS uses the Dock icon
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  })
+  mainWindow = win
+
+  win.once('ready-to-show', () => {
+    if (!splash) return win.show()
+    void splash.minElapsed.then(() => {
+      if (!win.isDestroyed()) win.show()
+      splash.close()
+    })
+  })
+
+  // Links in model output open in the user's browser, never inside the app.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+  win.webContents.on('will-navigate', (event, url) => {
+    if (url !== win.webContents.getURL()) {
+      event.preventDefault()
+      if (/^https?:\/\//.test(url)) void shell.openExternal(url)
+    }
+  })
+
+  if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) {
+    void win.loadURL(process.env.ELECTRON_RENDERER_URL)
+  } else {
+    void win.loadFile(path.join(__dirname, '../renderer/index.html'))
+  }
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null
+  })
+  return win
+}
+
+function send(channel: string, payload: unknown): void {
+  mainWindow?.webContents.send(channel, payload)
+}
+
+const emit = (event: ChatEvent) => send('chat:event', event)
+const mcpState = (): McpState => ({ ...mcpConfig.state(), status: mcp.status() })
+const emitMcpState = () => mcpConfig && send('mcp:state', mcpState())
+
+/** Brings the window to the front and opens a chat (used by notifications). */
+function openChat(chatId: string): void {
+  const win = mainWindow ?? createWindow()
+  const go = () => {
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+    win.webContents.send('chat:open', chatId)
+  }
+  if (win.webContents.isLoading()) win.webContents.once('did-finish-load', go)
+  else go()
+}
+
+function notify(title: string, body: string, chatId: string): void {
+  if (!Notification.isSupported()) return
+  const n = new Notification({ title, body: body.slice(0, 180), icon: iconPath })
+  n.on('click', () => openChat(chatId))
+  n.show()
+}
+
+function rootChat(chat: Chat): Chat {
+  let current = chat
+  while (current.parentId) {
+    const parent = store.get(current.parentId)
+    if (!parent) break
+    current = parent
+  }
+  return current
+}
+
+function registerIpc(): void {
+  ipcMain.handle('chats:list', () => store.all().map((c) => engine.meta(c)))
+  ipcMain.handle('chats:get', (_e, id: string) => store.get(id) ?? null)
+  ipcMain.handle('chats:create', (_e, agentId?: string) => {
+    const agent = agentId ?? settings.get().defaultAgentId
+    // Reuse an existing empty chat for the same agent instead of piling up blank ones.
+    const empty = store
+      .all()
+      .find((c) => c.messages.length === 0 && !c.parentId && !c.automationId && !c.archived && (c.agentId ?? agent) === agent)
+    return engine.meta(empty ?? store.create({ agentId: agent }))
+  })
+  ipcMain.handle('chats:set-agent', (_e, chatId: string, agentId: string) => engine.setAgent(chatId, agentId))
+  ipcMain.handle('chats:set-model', (_e, chatId: string, harness?: AgentHarness, model?: string) => engine.setModel(chatId, harness, model))
+  ipcMain.handle('chats:set-effort', (_e, chatId: string, effort?: ThinkingEffort) => engine.setEffort(chatId, effort))
+  ipcMain.handle('chats:delete', (_e, id: string) => {
+    const stopTree = (chatId: string) => {
+      engine.stop(chatId)
+      for (const c of store.all()) if (c.parentId === chatId) stopTree(c.id)
+    }
+    stopTree(id)
+    // Undo data for this chat and for the chats of the agents it delegated to.
+    const forget = (chatId: string) => {
+      const chat = store.get(chatId)
+      if (chat) {
+        engine.forgetChat(chat)
+        images.removeFromChat(chat)
+      }
+      for (const c of store.all()) if (c.parentId === chatId) forget(c.id)
+    }
+    forget(id)
+    store.delete(id)
+  })
+  ipcMain.handle('chats:archive', (_e, id: string, archived: boolean) => engine.archive(id, !!archived))
+  ipcMain.handle('chats:rename', (_e, id: string, title: string) => {
+    const chat = store.get(id)
+    if (!chat) return null
+    chat.title = title.trim() || chat.title
+    store.saveNow(chat)
+    return engine.meta(chat)
+  })
+
+  ipcMain.handle('chat:send', (_e, id: string, text: string, uploads?: ImageUpload[]) =>
+    engine.send(id, String(text ?? ''), Array.isArray(uploads) ? uploads : undefined)
+  )
+  ipcMain.handle('images:get', (_e, id: string) => images.dataUrl(String(id)))
+  ipcMain.handle('chat:stop', (_e, id: string) => engine.stop(id))
+  ipcMain.handle('chat:regenerate', (_e, id: string) => engine.regenerate(id))
+  ipcMain.handle('chat:compact', (_e, id: string, instructions?: string) =>
+    engine.compact(id, typeof instructions === 'string' ? instructions : undefined)
+  )
+  ipcMain.handle('chat:rewind', (_e, id: string, messageId: string, mode: 'files' | 'both'): Promise<RewindResult> =>
+    engine.rewind(id, messageId, mode === 'both' ? 'both' : 'files')
+  )
+  ipcMain.handle('tool:answer', (_e, chatId: string, messageId: string, answer: QuestionAnswer | null) =>
+    engine.respondToQuestion(chatId, messageId, answer)
+  )
+  ipcMain.handle('tool:approval', (_e, chatId: string, messageId: string, decision: ApprovalDecision) =>
+    engine.respondToApproval(chatId, messageId, decision)
+  )
+
+  ipcMain.handle('settings:get', () => settings.get())
+  ipcMain.handle('settings:set', async (_e, patch: Partial<Settings>) => {
+    const before = settings.get()
+    const next = settings.set(patch)
+    if (patch.toolsDir && resolveDir(patch.toolsDir) !== resolveDir(before.toolsDir)) await toolLoader.setDir(next.toolsDir)
+    if (patch.mcpConfigDir && resolveDir(patch.mcpConfigDir) !== resolveDir(before.mcpConfigDir))
+      mcpConfig.setDir(next.mcpConfigDir)
+    if (patch.agentsDir && resolveDir(patch.agentsDir) !== resolveDir(before.agentsDir)) agentStore.setDir(next.agentsDir)
+    if (patch.automationsDir && resolveDir(patch.automationsDir) !== resolveDir(before.automationsDir))
+      automations.setDir(next.automationsDir)
+    if (patch.webhookPort && patch.webhookPort !== before.webhookPort) automations.setWebhookPort(next.webhookPort)
+    if (patch.chatsDir && resolveDir(patch.chatsDir) !== resolveDir(before.chatsDir)) {
+      engine.stopAll()
+      store.setDir(resolveDir(next.chatsDir))
+      send('chats:reload', null)
+    }
+    return next
+  })
+  ipcMain.handle('models:list', (_e, connection: { baseUrl: string; apiKey: string }) => listModels(connection))
+
+  ipcMain.handle('tools:state', () => {
+    // Folder tools plus whatever the connected MCP servers provide.
+    const state = toolLoader.state()
+    return { ...state, tools: [...state.tools, ...mcp.tools().map(({ run: _run, ...info }) => info)] }
+  })
+  ipcMain.handle('tools:reload', () => toolLoader.reload())
+  ipcMain.handle('tools:restore-defaults', () => toolLoader.restoreDefaults())
+
+  ipcMain.handle('mcp:state', () => mcpState())
+  ipcMain.handle('mcp:reconnect', (_e, name: string) => mcp.reconnect(name))
+  ipcMain.handle('mcp:sign-in', (_e, name: string) => mcp.signIn(name))
+  ipcMain.handle('mcp:cancel-sign-in', (_e, name: string) => mcp.cancelSignIn(name))
+  ipcMain.handle('mcp:sign-out', (_e, name: string) => mcp.signOut(name))
+  ipcMain.handle('mcp:save', (_e, name: string, config: McpServerConfig, previousName?: string) => {
+    // Move stored sign-ins with a renamed server, before the new config connects.
+    const moved = !!previousName && mcpAuth.rename(previousName, name)
+    try {
+      mcpConfig.save(name, config, previousName)
+    } catch (err) {
+      if (moved) mcpAuth.rename(name, previousName!)
+      throw err
+    }
+  })
+  ipcMain.handle('mcp:remove', (_e, name: string) => {
+    mcpConfig.remove(name)
+    mcpAuth.delete(name)
+  })
+  ipcMain.handle('mcp:import', (_e, json: string) => mcpConfig.import(json))
+
+  ipcMain.handle('agents:state', () => agentStore.state())
+  ipcMain.handle('agents:memory-get', (_e, agentId: string) => memory.read(agentId))
+  ipcMain.handle('agents:memory-set', (_e, agentId: string, text: string) => memory.write(agentId, text))
+  ipcMain.handle('agents:save', (_e, agent: AgentDefinition, previousId?: string) => {
+    agentStore.save(agent, previousId)
+    if (previousId && previousId !== agent.id) {
+      memory.rename(previousId, agent.id)
+      // Keep chats, the default agent and automations pointing at the renamed agent.
+      for (const chat of store.all()) {
+        if (chat.agentId !== previousId) continue
+        chat.agentId = agent.id
+        store.saveNow(chat)
+      }
+      if (settings.get().defaultAgentId === previousId) settings.set({ defaultAgentId: agent.id })
+      for (const a of automations.snapshot().automations) {
+        if (a.agentId === previousId) automations.save({ ...a, agentId: agent.id }, a.id)
+      }
+      send('chats:reload', null)
+    }
+  })
+  ipcMain.handle('agents:export', async (_e, id: string) => {
+    const json = agentStore.exportJson(id)
+    const result = await dialog.showSaveDialog(mainWindow!, {
+      defaultPath: `${id}.json`,
+      filters: [{ name: 'JSON', extensions: ['json'] }]
+    })
+    if (result.canceled || !result.filePath) return null
+    fs.writeFileSync(result.filePath, json)
+    return result.filePath
+  })
+  ipcMain.handle('agents:import', async () => {
+    const result = await dialog.showOpenDialog(mainWindow!, {
+      properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'JSON', extensions: ['json'] }]
+    })
+    if (result.canceled || !result.filePaths.length) return null
+    return result.filePaths.map((f) => agentStore.importJson(fs.readFileSync(f, 'utf8')))
+  })
+  ipcMain.handle('agents:delete', (_e, id: string) => {
+    agentStore.delete(id)
+    if (settings.get().defaultAgentId === id) {
+      const next = agentStore.all()[0]
+      if (next) settings.set({ defaultAgentId: next.id })
+    }
+  })
+
+  ipcMain.handle('automations:state', () => automations.snapshot())
+  ipcMain.handle('automations:save', (_e, automation: AutomationDefinition, previousId?: string) =>
+    automations.save(automation, previousId)
+  )
+  ipcMain.handle('automations:delete', (_e, id: string) => automations.delete(id))
+  ipcMain.handle('automations:run', async (_e, id: string) => {
+    await automations.run(id, undefined, 'manual')
+  })
+
+  ipcMain.handle('shell:open-path', async (_e, target: string) => {
+    const error = await shell.openPath(target)
+    if (error) throw new Error(error)
+  })
+  ipcMain.handle('dialog:pick-directory', async (_e, defaultPath?: string) => {
+    const result = await dialog.showOpenDialog(mainWindow!, {
+      properties: ['openDirectory', 'createDirectory'],
+      defaultPath: defaultPath || settings.get().workspaceDir
+    })
+    return result.canceled ? null : result.filePaths[0]
+  })
+}
+
+/** Earlier versions kept MCP servers in settings.json; move them into the MCP folder. */
+function migrateLegacyMcpServers(): void {
+  const legacy = (settings.get() as Settings & { mcpServers?: Record<string, McpServerConfig> }).mcpServers
+  if (!legacy) return
+  for (const [name, config] of Object.entries(legacy)) {
+    try {
+      if (!mcpConfig.servers()[name]) mcpConfig.save(name, config)
+    } catch (err) {
+      console.error(`Could not migrate MCP server "${name}":`, (err as Error).message)
+    }
+  }
+  settings.set({ mcpServers: undefined } as Partial<Settings>) // dropped when serialized
+}
+
+/** Earlier versions kept chats in the app's data folder; copy them into the chat history folder once. */
+function migrateLegacyChats(userData: string): void {
+  const legacy = path.join(userData, 'chats')
+  if (!fs.existsSync(legacy) || resolveDir(settings.get().chatsDir) === legacy) return
+  try {
+    const copied = store.importFrom(legacy)
+    fs.renameSync(legacy, `${legacy}.migrated`)
+    if (copied) console.log(`Copied ${copied} chats into ${store.directory}`)
+  } catch (err) {
+    console.error('Could not migrate chats:', (err as Error).message)
+  }
+}
+
+/** In a packaged app esbuild's binary is unpacked next to app.asar; tell esbuild where it is. */
+function useUnpackedEsbuild(): void {
+  if (!app.isPackaged || process.env.ESBUILD_BINARY_PATH) return
+  const pkg = path.join(process.resourcesPath, 'app.asar.unpacked', 'node_modules', '@esbuild', `${process.platform}-${process.arch}`)
+  const bin = process.platform === 'win32' ? path.join(pkg, 'esbuild.exe') : path.join(pkg, 'bin', 'esbuild')
+  if (fs.existsSync(bin)) process.env.ESBUILD_BINARY_PATH = bin
+}
+
+app.whenReady().then(() => {
+  useUnpackedEsbuild()
+  if (process.platform === 'darwin') app.dock?.setIcon(nativeImage.createFromPath(iconPath))
+  app.setAboutPanelOptions({
+    applicationName: APP_NAME,
+    applicationVersion: app.getVersion(),
+    iconPath,
+    copyright: 'A local, tool-using chatbot'
+  })
+  const userData = app.getPath('userData')
+  settings = new SettingsStore(path.join(userData, 'settings.json'), DEFAULT_SETTINGS)
+  // The global system prompt moved into the agents; maxToolRounds became the budget.
+  settings.set({ systemPrompt: undefined, maxToolRounds: undefined } as Partial<Settings>)
+  // Settings saved before the budget had four fields (or none) get the defaults for the rest.
+  settings.set({ budget: { ...DEFAULT_BUDGET, ...settings.get().budget } })
+
+  store = new ChatStore()
+  store.setDir(resolveDir(settings.get().chatsDir))
+  migrateLegacyChats(userData)
+
+  mcpAuth = new McpAuthStore(path.join(userData, 'mcp-auth.json'))
+  mcp = new McpManager(emitMcpState, {
+    auth: mcpAuth,
+    openUrl: (url) => {
+      if (/^https?:\/\//.test(url)) return shell.openExternal(url)
+      throw new Error(`Refusing to open a non-web sign-in URL: ${url}`)
+    }
+  })
+  mcpConfig = new McpConfigStore((servers) => {
+    emitMcpState()
+    void mcp.configure(servers)
+  })
+  toolLoader = new ToolLoader(path.join(app.getAppPath(), 'resources', 'default-tools'), (state) =>
+    send('tools:state', state)
+  )
+  agentStore = new AgentStore(path.join(app.getAppPath(), 'resources', 'default-agents'), (state) =>
+    send('agents:state', state)
+  )
+
+  memory = new MemoryStore(() => settings.get().memoryDir)
+  checkpoints = new CheckpointManager(path.join(octoDir, 'checkpoints'))
+  // Pictures from chats live in an "images" folder inside the chat history folder.
+  images = new ImageStore(() => path.join(store.directory, 'images'))
+
+  engine = new ChatEngine({
+    store,
+    memory,
+    checkpoints,
+    images,
+    getAgents: () => agentStore.all(),
+    getSettings: () => settings.get(),
+    setSettings: (patch) => settings.set(patch),
+    getTools: allTools,
+    emit,
+    onRunEnd: (chat, error) => {
+      if (!chat.automationId || chat.parentId) return
+      const answer = chat.messages.findLast((m): m is AssistantMessage => m.role === 'assistant' && !!m.content.trim())
+      notify(`Automation: ${chat.title}`, error ? `Failed: ${error}` : (answer?.content ?? 'Finished.'), chat.id)
+    },
+    onApprovalNeeded: (chat, tool) => {
+      if (mainWindow?.isFocused()) return
+      if (tool.status === 'awaiting-input')
+        return notify('Question for you', `${tool.question?.question ?? tool.name} — “${rootChat(chat).title}”`, chat.id)
+      notify('Approval needed', `${tool.name} in “${rootChat(chat).title}”`, chat.id)
+    }
+  })
+
+  automations = new AutomationManager(
+    path.join(userData, 'automation-state.json'),
+    {
+      start: async (automation, prompt) => engine.startAutomation(automation, prompt),
+      isRunning: (chatId) => engine.isRunning(chatId)
+    },
+    (state) => send('automations:state', state)
+  )
+
+  registerIpc()
+  createWindow(true)
+
+  void toolLoader.setDir(settings.get().toolsDir)
+  agentStore.setDir(settings.get().agentsDir)
+  // Login-shell PATH first, so stdio MCP servers (npx, uvx, docker...) and run_command can be found.
+  void loadShellPath().then(() => {
+    mcpConfig.setDir(settings.get().mcpConfigDir)
+    migrateLegacyMcpServers()
+    // Automations start after tools and MCP servers are set up.
+    automations.setDir(settings.get().automationsDir)
+    automations.setWebhookPort(settings.get().webhookPort)
+  })
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  })
+})
+
+let quitting = false
+app.on('before-quit', (event) => {
+  engine?.stopAll()
+  store?.flush()
+  toolLoader?.close()
+  mcpConfig?.close()
+  agentStore?.close()
+  automations?.close()
+  if (quitting || !mcp) return
+  // Give MCP servers a moment to shut down so no child processes are left behind.
+  quitting = true
+  event.preventDefault()
+  void Promise.race([mcp.closeAll(), new Promise((r) => setTimeout(r, 3000))]).finally(() => app.quit())
+})
+
+app.on('window-all-closed', () => {
+  // On macOS the app (and its automations) keeps running without windows.
+  if (process.platform !== 'darwin') app.quit()
+})

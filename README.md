@@ -1,6 +1,6 @@
 # OctoCoder
 
-A desktop AI Agent (Electron + React + TypeScript + Tailwind + shadcn/ui) for a local
+A desktop chatbot (Electron + React + TypeScript + Tailwind + shadcn/ui) for a local
 OpenAI-compatible model server, with tools, MCP servers, multiple agents that can delegate
 to each other, and automations.
 
@@ -311,7 +311,6 @@ reloads the tools right away. A new or empty folder gets the default tools copie
 | `browser_screenshot` | Picture of what the browser window shows (needs a model that can see images) | runs without asking |
 | `browser_images` | Lists the pictures on the page (photos, also inside links and cards, charts, canvases, videos, CSS backgrounds), or shows chosen ones to the model: the original file when it can be read (shrunk if large), else how it looks on screen | runs without asking |
 | `browser_url` | The address and title of the page open in the browser, without reading the page | runs without asking |
-| `browser_network` | The browser's network log, like Chrome DevTools' Network panel: list the page's requests (filter by address, type, method or errors), or one request's headers, sent data and response body (secret header values hidden) | runs without asking |
 | `browser_cookie` | Get one cookie by name (its whole value and settings) for a site (default: the open page) | asks first |
 | `browser_cookies` | List, add, edit and remove the browser's cookies for a site (default: the open page), or clear them all for it | asks first |
 | `browser_eval` | Run JavaScript in the open page and return the result | asks first |

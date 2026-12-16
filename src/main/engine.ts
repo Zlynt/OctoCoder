@@ -1,0 +1,1920 @@
+// Runs the model/tool loop for each chat. Every chat has its own run and abort controller,
+// so several chats (and delegated agents) can be generating at the same time.
+//
+// Each chat is answered by an agent (its prompt, model, workspace and allowed tools). Agents can
+// delegate to other agents through `agent__<id>` tools; a delegated task runs in its own child chat.
+
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { activeHistory, contextTokens, estimateTokens, IMAGE_CHARS, lastCompaction } from '@shared/tokens'
+import { streamChat, complete, isLlamaCpp, serverSupportsVision, type StreamChunk } from './llm'
+import { CheckpointManager } from './checkpoints'
+import { callSignature, looksUnfinished, resolveBudget, RunGuard, type LoopVerdict } from './loopGuard'
+import { formatMemory, MemoryStore } from './memory'
+import { parseToolArgs, resolveTool, validateArgs } from './toolArgs'
+import { PERMISSION_SERVER_NAME, registerPermissionHandler, type ExtraTools, type PermissionDecision, type PermissionRequest } from './permissionServer'
+import { blockImages, blockText, streamClaudeCode, type ClaudeBlock } from './claudeCode'
+import { expandHome, resolvePath, splitToolOutput, toOpenAI, toolPermission, truncate, type Tool, type ToolContext } from './tools'
+import { ChatStore, DEFAULT_TITLE, uid } from './store'
+import { ImageStore } from './images'
+import { formatAgentsMd, readAgentsMd } from './agentsMd'
+import type {
+  AgentDefinition,
+  ApprovalDecision,
+  AssistantMessage,
+  AutomationDefinition,
+  Chat,
+  ChatEvent,
+  CompactionMessage,
+  ChatMeta,
+  Checkpoint,
+  ImageRef,
+  ImageUpload,
+  Message,
+  NoticeMessage,
+  QuestionAnswer,
+  RewindResult,
+  Settings,
+  ThinkingEffort,
+  ToolCall,
+  ToolMessage,
+  UserQuestion
+} from '@shared/types'
+
+import { DEFAULT_QUESTION_TIMEOUT, MAX_IMAGES_PER_MESSAGE, THINKING_EFFORTS, type AgentHarness } from '@shared/types'
+
+type Decision = ApprovalDecision | 'cancel'
+
+/** How many agents deep a delegation chain may go (the user's agent counts as 1). */
+const MAX_AGENT_DEPTH = 3
+
+/** Times in a row to retry a request that failed in a way that may pass (server hiccup, dropped connection). */
+const MAX_NETWORK_RETRIES = 2
+/** Times in a row to nudge a model that stopped before finishing. */
+const MAX_RECOVERIES = 3
+/** Steps in a row in which every tool call was malformed before giving up on tools. */
+const MAX_MALFORMED_STEPS = 3
+/** Automatic compactions in one reply, so a context that stays too big does not compact over and over. */
+const MAX_AUTO_COMPACTIONS = 3
+/** When the history is too big even to summarize, tool results are cut to this many characters for the summary. */
+const SUMMARY_TOOL_CHARS = 2000
+
+/** Tools that never change anything, whether or not they say so (older copies of the default tools do not). */
+const BUILTIN_READ_ONLY = new Set(['get_current_time', 'calculate', 'fetch_url', 'list_directory', 'read_file', 'read_pdf', 'grep', 'glob'])
+/** Tools that are not read-only but leave the workspace alone, so they need no checkpoint. */
+const NO_WORKSPACE_CHANGES = new Set(['ask_user', 'remember', 'forget', 'browser_open', 'browser_act', 'browser_eval', 'browser_cookies'])
+
+/** Prefix of our MCP server's tools as Claude Code names them. */
+const OCTO_MCP_PREFIX = `mcp__${PERMISSION_SERVER_NAME}__`
+/** Claude Code's own sub-agent tools (named Task in older versions). They are switched off when the agent has OctoCoder agents to delegate to. */
+const CLAUDE_BUILTIN_SUBAGENTS = ['Task', 'Agent']
+/** Claude Code's built-in tools, all switched off while it writes a summary. */
+const CLAUDE_BUILTIN_TOOLS = ['Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'TodoWrite', ...CLAUDE_BUILTIN_SUBAGENTS]
+/** An MCP tool call may take this long (a delegated agent can work for a while). */
+const DELEGATION_TIMEOUT_MS = 60 * 60_000
+
+/** What happened to one tool call, for the loop's bookkeeping. */
+interface CallOutcome {
+  /** The call itself was wrong: invalid JSON, wrong arguments or an unknown tool. */
+  bad: boolean
+  /** The call ended in an error (not a refusal by the user). */
+  failed: boolean
+  loop: LoopVerdict
+}
+
+const FALLBACK_AGENT: AgentDefinition = {
+  id: 'octocoder',
+  name: 'OctoCoder',
+  description: 'General-purpose assistant.',
+  systemPrompt:
+    "You are OctoCoder, a helpful assistant running on the user's computer. Use tools when they help, then answer directly and concisely.\nCurrent date: {{date}}. Workspace folder: {{workspace}}."
+}
+
+interface EngineDeps {
+  store: ChatStore
+  getAgents: () => AgentDefinition[]
+  getSettings: () => Settings
+  setSettings: (patch: Partial<Settings>) => Settings
+  /** Folder tools plus MCP tools; MCP tools come and go as servers connect. */
+  getTools: () => Tool[]
+  emit: (event: ChatEvent) => void
+  onRunEnd?: (chat: Chat, error?: string) => void
+  onApprovalNeeded?: (chat: Chat, tool: ToolMessage) => void
+  memory: MemoryStore
+  checkpoints: CheckpointManager
+  images: ImageStore
+}
+
+/** Agent tools are named agent__<id>; ids already only use [a-zA-Z0-9_-]. */
+const agentToolName = (id: string) => `agent__${id}`.slice(0, 64)
+
+function matchesPattern(name: string, pattern: string): boolean {
+  if (!pattern.includes('*')) return name === pattern
+  const re = new RegExp(`^${pattern.split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`)
+  return re.test(name)
+}
+
+export class ChatEngine {
+  private runs = new Map<string, AbortController>()
+  private approvals = new Map<string, (decision: Decision) => void>()
+  /** Questions waiting for an answer; null means skipped or cancelled. */
+  private questions = new Map<string, (answer: QuestionAnswer | null) => void>()
+  /** Agent ids along the delegation chain that started each running chat, outermost first. */
+  private chains = new Map<string, string[]>()
+  /**
+   * Tools the user allowed for the rest of a chat ("Allow in this chat"; for Claude Code agents also "Always
+   * allow"), per chat id. Kept in memory only, so it ends when the app restarts.
+   */
+  private chatAllowed = new Map<string, Set<string>>()
+
+  private allowInChat(chatId: string, toolName: string): void {
+    const set = this.chatAllowed.get(chatId) ?? new Set<string>()
+    set.add(toolName)
+    this.chatAllowed.set(chatId, set)
+  }
+  /** Budget and loop tracking for each running chat. */
+  private guards = new Map<string, RunGuard>()
+  /** Files each chat has read, as they were then: editing needs a fresh read. */
+  private seenFiles = new Map<string, Map<string, { mtimeMs: number; size: number }>>()
+
+  constructor(private deps: EngineDeps) {}
+
+  isRunning(chatId: string): boolean {
+    return this.runs.has(chatId)
+  }
+
+  awaitingApproval(chatId: string): boolean {
+    for (const key of [...this.approvals.keys(), ...this.questions.keys()]) if (key.startsWith(`${chatId}:`)) return true
+    return false
+  }
+
+  meta(chat: Chat): ChatMeta {
+    const { id, title, createdAt, updatedAt, agentId, parentId, automationId, effort, model, harness, archived } = chat
+    return {
+      id,
+      title,
+      createdAt,
+      updatedAt,
+      agentId,
+      parentId,
+      automationId,
+      effort,
+      model,
+      harness,
+      archived,
+      running: this.isRunning(id),
+      awaitingApproval: this.awaitingApproval(id)
+    }
+  }
+
+  /** The agent answering a chat: its own, else the default agent, else the first one available. */
+  agentFor(chat: Pick<Chat, 'agentId'>): AgentDefinition {
+    const agents = this.deps.getAgents()
+    const settings = this.deps.getSettings()
+    return (
+      agents.find((a) => a.id === chat.agentId) ??
+      agents.find((a) => a.id === settings.defaultAgentId) ??
+      agents[0] ??
+      FALLBACK_AGENT
+    )
+  }
+
+  /** Moves a chat in or out of the archive. A chat that is working (or has a delegate working) must be stopped first. */
+  archive(chatId: string, archived: boolean): ChatMeta | null {
+    const chat = this.deps.store.get(chatId)
+    if (!chat) return null
+    if (archived) {
+      const busy = (c: Chat): boolean =>
+        this.isRunning(c.id) || this.awaitingApproval(c.id) || this.deps.store.all().some((k) => k.parentId === c.id && busy(k))
+      if (busy(chat)) throw new Error('This chat is still working. Stop it before archiving it.')
+    }
+    if (!!chat.archived === archived) return this.meta(chat)
+    if (archived) chat.archived = true
+    else delete chat.archived
+    this.deps.store.saveNow(chat) // the archive does not count as activity: updatedAt stays
+    const meta = this.meta(chat)
+    this.emit({ chatId, type: 'chat-updated', meta })
+    return meta
+  }
+
+  /** Writing in an archived chat brings it back, so a reply never lands somewhere you cannot see. */
+  private unarchive(chat: Chat): void {
+    if (chat.archived) this.archive(chat.id, false)
+  }
+
+  send(chatId: string, text: string, uploads?: ImageUpload[]): void {
+    const chat = this.requireIdle(chatId)
+    if (!text.trim() && !uploads?.length) throw new Error('Write a message or attach an image')
+    if ((uploads?.length ?? 0) > MAX_IMAGES_PER_MESSAGE) throw new Error(`At most ${MAX_IMAGES_PER_MESSAGE} images per message`)
+    const images = this.deps.images.saveUploads(uploads)
+    this.unarchive(chat)
+    this.push(chat, { id: uid(), role: 'user', content: text, ...(images.length ? { images } : {}), createdAt: Date.now() })
+    void this.run(chat)
+  }
+
+  /** Drops everything after the last user message and answers it again. */
+  regenerate(chatId: string): void {
+    const chat = this.requireIdle(chatId)
+    const lastUser = chat.messages.findLastIndex((m) => m.role === 'user')
+    if (lastUser === -1) return
+    this.unarchive(chat)
+    this.deps.images.removeFromMessages(chat.messages.slice(lastUser + 1))
+    chat.messages.splice(lastUser + 1)
+    this.deps.store.save(chat)
+    void this.run(chat)
+  }
+
+  /**
+   * Replaces the conversation so far with a summary written by the model. It runs like a reply (the chat
+   * shows as working and Stop cancels it); a failure is shown on the summary's card.
+   */
+  async compact(chatId: string, instructions?: string): Promise<void> {
+    const chat = this.requireIdle(chatId)
+    if (!canCompact(chat.messages)) throw new Error('There is nothing to compact yet')
+    this.unarchive(chat)
+    const controller = new AbortController()
+    this.runs.set(chat.id, controller)
+    this.chains.set(chat.id, [this.agentFor(chat).id])
+    this.emit({ chatId: chat.id, type: 'run-start' })
+    this.emit({ chatId: chat.id, type: 'chat-updated', meta: this.meta(chat) })
+    try {
+      await this.summarize(chat, controller.signal, { instructions })
+    } finally {
+      this.runs.delete(chat.id)
+      this.chains.delete(chat.id)
+      chat.updatedAt = Date.now()
+      this.deps.store.saveNow(chat)
+      this.emit({ chatId: chat.id, type: 'run-end' })
+      this.emit({ chatId: chat.id, type: 'chat-updated', meta: this.meta(chat) })
+    }
+  }
+
+  setAgent(chatId: string, agentId: string): ChatMeta | null {
+    const chat = this.deps.store.get(chatId)
+    if (!chat) return null
+    chat.agentId = agentId
+    this.deps.store.saveNow(chat)
+    const meta = this.meta(chat)
+    this.emit({ chatId, type: 'chat-updated', meta })
+    return meta
+  }
+
+  /** The provider a chat runs on: its own override, else its agent's. */
+  harnessFor(chat: Chat, agent: AgentDefinition): AgentHarness {
+    return chat.harness ?? agent.harness ?? 'openai'
+  }
+
+  /** The chat's model, falling back to the agent's only when the provider is the agent's own. */
+  modelFor(chat: Chat, agent: AgentDefinition): string | undefined {
+    if (chat.model) return chat.model
+    return this.harnessFor(chat, agent) === (agent.harness ?? 'openai') ? agent.model : undefined
+  }
+
+  setModel(chatId: string, harness: AgentHarness | undefined, model: string | undefined): ChatMeta | null {
+    const chat = this.deps.store.get(chatId)
+    if (!chat) return null
+    if (harness && harness !== 'openai' && harness !== 'claude-code') return this.meta(chat)
+    chat.harness = harness || undefined
+    chat.model = model?.trim() || undefined
+    this.deps.store.saveNow(chat)
+    const meta = this.meta(chat)
+    this.emit({ chatId, type: 'chat-updated', meta })
+    return meta
+  }
+
+  setEffort(chatId: string, effort: ThinkingEffort | undefined): ChatMeta | null {
+    const chat = this.deps.store.get(chatId)
+    if (!chat) return null
+    if (effort && !THINKING_EFFORTS.includes(effort)) return this.meta(chat)
+    chat.effort = effort || undefined
+    this.deps.store.saveNow(chat)
+    const meta = this.meta(chat)
+    this.emit({ chatId, type: 'chat-updated', meta })
+    return meta
+  }
+
+  /** Starts an automation run and returns its chat id. */
+  startAutomation(automation: AutomationDefinition, prompt: string): string {
+    let chat: Chat | undefined
+    if (automation.chatMode === 'same') {
+      chat = this.deps.store.all().find((c) => c.automationId === automation.id && !c.parentId)
+    }
+    if (chat && this.isRunning(chat.id)) throw new Error('The automation chat is still running')
+    if (chat) this.unarchive(chat)
+    if (chat && chat.agentId !== automation.agentId) chat.agentId = automation.agentId
+    chat ??= this.deps.store.create({
+      title:
+        automation.chatMode === 'same'
+          ? automation.name
+          : `${automation.name} · ${new Date().toLocaleString('en-US', { dateStyle: 'short', timeStyle: 'short' })}`,
+      agentId: automation.agentId,
+      automationId: automation.id
+    })
+    this.emit({ chatId: chat.id, type: 'chat-updated', meta: this.meta(chat) })
+    this.push(chat, { id: uid(), role: 'user', content: prompt, createdAt: Date.now() })
+    void this.run(chat)
+    return chat.id
+  }
+
+  stop(chatId: string): void {
+    this.runs.get(chatId)?.abort()
+    for (const [key, resolve] of this.approvals) {
+      if (key.startsWith(`${chatId}:`)) resolve('cancel')
+    }
+    for (const [key, resolve] of this.questions) {
+      if (key.startsWith(`${chatId}:`)) resolve(null)
+    }
+  }
+
+  stopAll(): void {
+    for (const id of [...this.runs.keys()]) this.stop(id)
+  }
+
+  respondToApproval(chatId: string, messageId: string, decision: ApprovalDecision): void {
+    this.approvals.get(`${chatId}:${messageId}`)?.(decision)
+  }
+
+  respondToQuestion(chatId: string, messageId: string, answer: QuestionAnswer | null): void {
+    this.questions.get(`${chatId}:${messageId}`)?.(answer)
+  }
+
+  /** Tools an agent may use: allowed folder/MCP tools plus the agents it can delegate to. */
+  toolsForAgent(agent: AgentDefinition, chain: string[]): Tool[] {
+    const settings = this.deps.getSettings()
+    const allowed = (t: Tool) => !agent.tools || agent.tools.some((p) => matchesPattern(t.name, p))
+    const tools = this.deps.getTools().filter((t) => toolPermission(settings, t).enabled && allowed(t))
+    if (agent.memory !== false && (agent.harness ?? 'openai') === 'openai') {
+      for (const t of this.memoryTools(agent)) if (!tools.some((x) => x.name === t.name)) tools.push(t)
+    }
+    return [...tools, ...this.delegationTools(agent, chain)]
+  }
+
+  /** The agents this agent may delegate to, as tools (for both the OpenAI and the Claude Code harness). */
+  delegationTools(agent: AgentDefinition, chain: string[]): Tool[] {
+    if (chain.length >= MAX_AGENT_DEPTH) return []
+    const out: Tool[] = []
+    const agents = this.deps.getAgents()
+    for (const id of agent.agents ?? []) {
+      const sub = agents.find((a) => a.id === id)
+      // An agent may call a fresh copy of itself (the depth limit stops it), but not another agent that is
+      // already in this chain (no loops).
+      if (!sub || (sub.id !== agent.id && chain.includes(sub.id))) continue
+      out.push(this.agentTool(sub, sub.id === agent.id))
+    }
+    return out
+  }
+
+  // ---------------------------------------------------------------------------
+
+  /** remember / forget: the agent edits its own notes (see memory.ts). */
+  private memoryTools(agent: AgentDefinition): Tool[] {
+    return [
+      {
+        name: 'remember',
+        description:
+          'Save a note to your long-term memory. Notes are shown to you at the start of every future conversation. Use it for lasting facts: the user\'s preferences, project conventions, decisions, where things are. One short, self-contained fact per note.',
+        parameters: {
+          type: 'object',
+          properties: { note: { type: 'string', description: 'The fact to remember (under 500 characters)' } },
+          required: ['note']
+        },
+        defaults: { enabled: true, autoApprove: true },
+        run: ({ note }) => this.deps.memory.add(agent.id, String(note ?? ''))
+      },
+      {
+        name: 'forget',
+        description: 'Delete every note from your long-term memory that contains the given text (case-insensitive).',
+        parameters: {
+          type: 'object',
+          properties: { match: { type: 'string', description: 'Text contained in the note(s) to delete' } },
+          required: ['match']
+        },
+        defaults: { enabled: true, autoApprove: true },
+        run: ({ match }) => this.deps.memory.forget(agent.id, String(match ?? ''))
+      }
+    ]
+  }
+
+  private agentTool(sub: AgentDefinition, self = false): Tool {
+    return {
+      name: agentToolName(sub.id),
+      description:
+        (self
+          ? `Delegate a task to a fresh copy of yourself (the "${sub.name}" agent), for example to work on a separate part of the job without filling up this conversation. `
+          : `Delegate a task to the "${sub.name}" agent. ${sub.description} `) +
+        'It works on its own with its own tools and cannot see this conversation, so give it complete, ' +
+        'self-contained instructions. Returns its final answer.',
+      parameters: {
+        type: 'object',
+        properties: {
+          task: { type: 'string', description: 'What the agent should do, with every detail it needs' },
+          context: { type: 'string', description: 'Optional background: relevant files, changes made, requirements' }
+        },
+        required: ['task']
+      },
+      defaults: { enabled: true, autoApprove: true },
+      agentId: sub.id,
+      run: () => {
+        throw new Error('Agent tools run through the engine')
+      }
+    }
+  }
+
+  private requireIdle(chatId: string): Chat {
+    const chat = this.deps.store.get(chatId)
+    if (!chat) throw new Error('Chat not found')
+    if (this.isRunning(chatId)) throw new Error('This chat is already generating a response')
+    return chat
+  }
+
+  private emit(event: ChatEvent): void {
+    this.deps.emit(event)
+  }
+
+  private push(chat: Chat, message: Message): void {
+    chat.messages.push(message)
+    chat.updatedAt = Date.now()
+    this.deps.store.save(chat)
+    this.emit({ chatId: chat.id, type: 'message-added', message: structuredClone(message) })
+  }
+
+  /** Tells the window how far the server has read the prompt for this message (llama.cpp). Not stored. */
+  private promptProgress(chat: Chat, messageId: string, p: NonNullable<StreamChunk['prompt_progress']>): void {
+    const total = Number(p.total) || 0
+    if (total <= 0) return
+    this.emit({
+      chatId: chat.id,
+      type: 'prompt-progress',
+      messageId,
+      progress: { total, cache: Number(p.cache) || 0, processed: Number(p.processed) || 0, timeMs: Number(p.time_ms) || 0 }
+    })
+  }
+
+  private changed(chat: Chat, message: Message): void {
+    this.deps.store.save(chat)
+    this.emit({ chatId: chat.id, type: 'message-updated', message: structuredClone(message) })
+  }
+
+  /**
+   * Runs the agent loop on a chat until it gives a final answer.
+   * @param parentSignal aborting the parent (e.g. the delegating agent) also stops this run
+   * @param chain agent ids of the delegation chain that led here
+   * @returns the error message, if the run failed
+   */
+  private async run(chat: Chat, parentSignal?: AbortSignal, chain: string[] = []): Promise<string | undefined> {
+    const controller = new AbortController()
+    const onParentAbort = () => this.stop(chat.id)
+    parentSignal?.addEventListener('abort', onParentAbort)
+    this.runs.set(chat.id, controller)
+    this.chains.set(chat.id, [...chain, this.agentFor(chat).id])
+    this.emit({ chatId: chat.id, type: 'run-start' })
+    this.emit({ chatId: chat.id, type: 'chat-updated', meta: this.meta(chat) })
+
+    let error: string | undefined
+    try {
+      await this.loop(chat, controller.signal)
+    } catch (err) {
+      error = (err as Error).message
+    } finally {
+      parentSignal?.removeEventListener('abort', onParentAbort)
+      this.runs.delete(chat.id)
+      this.chains.delete(chat.id)
+      chat.updatedAt = Date.now()
+      this.deps.store.saveNow(chat)
+      this.emit({ chatId: chat.id, type: 'run-end', error })
+      this.emit({ chatId: chat.id, type: 'chat-updated', meta: this.meta(chat) })
+    }
+
+    if (!controller.signal.aborted) this.deps.onRunEnd?.(chat, error)
+    if (chat.title === DEFAULT_TITLE && !controller.signal.aborted) void this.generateTitle(chat)
+    return controller.signal.aborted ? 'Stopped by the user' : error
+  }
+
+  private async loop(chat: Chat, signal: AbortSignal): Promise<void> {
+    const settings = this.deps.getSettings()
+    const agent = this.agentFor(chat)
+    if (this.harnessFor(chat, agent) === 'claude-code') return this.loopClaudeCode(chat, agent, signal)
+
+    const guard = new RunGuard(resolveBudget(settings.budget, agent.budget))
+    this.guards.set(chat.id, guard)
+    try {
+      await this.agentLoop(chat, agent, settings, guard, signal)
+    } finally {
+      this.guards.delete(chat.id)
+    }
+  }
+
+  /** A note in the chat. It is also sent to the model (as a user message), so it is worded for both readers. */
+  private notice(chat: Chat, level: NoticeMessage['level'], content: string): void {
+    this.push(chat, { id: uid(), role: 'notice', level, content, createdAt: Date.now() })
+  }
+
+  /**
+   * The model/tool loop. Each pass is one step: ask the model, then run the tools it called.
+   * Around that:
+   *  - budgets, loop and stall detection end tool use and ask the model to wrap up;
+   *  - malformed tool calls are repaired, or reported back so the model can resend them;
+   *  - a model that stops too early is nudged to continue;
+   *  - requests that fail in a transient way are retried.
+   */
+  private async agentLoop(
+    chat: Chat,
+    agent: AgentDefinition,
+    settings: Settings,
+    guard: RunGuard,
+    signal: AbortSignal
+  ): Promise<void> {
+    const chain = this.chains.get(chat.id) ?? [agent.id]
+    /** Set once tool use is switched off; the next reply is the final one. */
+    let wrapUp: string | undefined
+    /** Summary turned off for this agent: the run just ends when a limit is hit. */
+    let halted = false
+    const wrapUpNow = (reason: string) => {
+      if (wrapUp) return
+      wrapUp = reason
+      if (agent.summarize === false) {
+        halted = true
+        this.notice(chat, 'warning', `Stopped because ${reason}.`)
+        return
+      }
+      this.notice(
+        chat,
+        'warning',
+        `Stopped using tools because ${reason}. Do not call any more tools. Briefly say what you finished, what is left, and what you would do next.`
+      )
+    }
+    let usedTools = false
+    let visionWarned = false
+    let recoveries = 0
+    let malformedSteps = 0
+    let autoCompactions = 0
+    /** The server already said the context was too big once in this reply (and we compacted). */
+    let overflowed = false
+
+    steps: for (;;) {
+      if (signal.aborted) return
+      if (!wrapUp) {
+        const reason = guard.exceeded()
+        if (reason) wrapUpNow(reason)
+      }
+      if (halted) return
+
+      // Nearly full: replace the history with a summary before the next request.
+      if (!wrapUp && autoCompactions < MAX_AUTO_COMPACTIONS && needsCompaction(chat, settings)) {
+        autoCompactions++
+        const result = await this.summarize(chat, signal, { auto: true })
+        if (signal.aborted) return
+        if (result.status !== 'done') autoCompactions = MAX_AUTO_COMPACTIONS // the request may still fit; do not keep trying
+      }
+
+      // Re-read every step: tool settings and MCP connections can change mid-conversation.
+      const tools = this.toolsForAgent(agent, chain)
+      const assistant: AssistantMessage = {
+        id: uid(),
+        role: 'assistant',
+        content: '',
+        reasoning: '',
+        status: 'streaming',
+        createdAt: Date.now()
+      }
+      this.push(chat, assistant)
+      guard.steps++
+
+      const memory = agent.memory === false ? '' : formatMemory(this.deps.memory.read(agent.id), true)
+      // A server that says it cannot see (llama.cpp started without --mmproj) would fail on every image:
+      // leave them out, and tell the user once.
+      const hasPictures = activeHistory(chat.messages).some((m) => (m.role === 'user' || m.role === 'tool') && !!m.images?.length)
+      const sendImages = !hasPictures || (await serverSupportsVision(settings)) !== false
+      if (!sendImages && !visionWarned) {
+        visionWarned = true
+        this.notice(
+          chat,
+          'warning',
+          'The model server reports no image support, so the images in this chat are not sent to it (the model only sees a note that they exist). With llama.cpp, start llama-server with a multimodal projector: --mmproj <file>, or load a model that includes one with -hf. Then send the message again.'
+        )
+      }
+      const body: Record<string, unknown> = {
+        model: this.modelFor(chat, agent) || settings.model,
+        messages: buildApiMessages(chat, agent, settings, memory, this.deps.images, sendImages),
+        temperature: agent.temperature ?? settings.temperature,
+        stream_options: { include_usage: true }
+      }
+      // OpenAI-style reasoning_effort only knows low/medium/high.
+      const effort = chat.effort ?? agent.effort
+      if (effort) body.reasoning_effort = effort === 'xhigh' || effort === 'max' ? 'high' : effort
+      // llama.cpp reports how far it has read a long prompt, shown while the reply has not started.
+      if (await isLlamaCpp(settings)) body.return_progress = true
+      if (tools.length) {
+        body.tools = tools.map(toOpenAI)
+        if (wrapUp) body.tool_choice = 'none'
+      }
+
+      let step: StepResult
+      for (let attempt = 0; ; attempt++) {
+        try {
+          step = await this.streamStep(chat, assistant, body, settings, signal)
+          break
+        } catch (err) {
+          delete assistant.tool_calls // possibly incomplete JSON, never send it back
+          if (signal.aborted) {
+            assistant.status = 'stopped'
+            this.changed(chat, assistant)
+            return
+          }
+          // Too big for the server: compact once and try again.
+          if (!overflowed && !wrapUp && isContextOverflow(err) && canCompact(chat.messages)) {
+            overflowed = true
+            assistant.status = 'error'
+            assistant.error = describeError(err)
+            this.changed(chat, assistant)
+            const result = await this.summarize(chat, signal, { auto: true })
+            if (signal.aborted) return
+            if (result.status === 'done') continue steps
+            throw new Error(assistant.error)
+          }
+          if (attempt < MAX_NETWORK_RETRIES && isTransient(err) && !IMAGE_REJECTED.test(describeError(err))) {
+            // Start the reply over; the user sees the typing dots again.
+            assistant.content = ''
+            assistant.reasoning = ''
+            this.changed(chat, assistant)
+            await delay(1500 * (attempt + 1) ** 2, signal)
+            if (signal.aborted) {
+              assistant.status = 'stopped'
+              this.changed(chat, assistant)
+              return
+            }
+            continue
+          }
+          assistant.status = 'error'
+          assistant.error = describeError(err)
+          if (countImages(body.messages) > 0 && (/HTTP (400|413|415|422)\b/.test(assistant.error) || IMAGE_REJECTED.test(assistant.error)))
+            assistant.error +=
+              '\n\nThis request contains images. If the model cannot read images (it needs vision support; with llama.cpp that means starting llama-server with --mmproj), remove them from the chat or choose a model that can.'
+          this.changed(chat, assistant)
+          throw new Error(assistant.error)
+        }
+      }
+
+      const finalCalls = step.calls.filter((c) => c && c.function.name)
+      for (const c of finalCalls) if (!c.id) c.id = `call_${uid()}`
+
+      // Token accounting: the server's numbers if it sent them, else an estimate.
+      const completionText = assistant.content + assistant.reasoning + finalCalls.map((c) => c.function.arguments).join('')
+      assistant.usage = step.usage ?? {
+        prompt: estimateRequestTokens(body),
+        completion: estimateTokens(completionText),
+        estimated: true
+      }
+      guard.outputTokens += assistant.usage.completion
+
+      if (!finalCalls.length) {
+        // Stopped mid-task? Nudge it (a few times) before accepting the reply as final.
+        const nudge = wrapUp ? undefined : looksUnfinished(assistant.content, step.finish, usedTools)
+        const reasoningOnly = !assistant.content.trim() && !!assistant.reasoning.trim() && !usedTools && step.finish !== 'length'
+        if (nudge && !reasoningOnly && recoveries < MAX_RECOVERIES) {
+          recoveries++
+          assistant.status = 'done'
+          this.changed(chat, assistant)
+          this.notice(chat, 'info', nudge)
+          continue
+        }
+        // Some reasoning models never close their think block, so the server labels the
+        // whole answer as reasoning. A final reply with no text: show the reasoning as the answer.
+        if (!assistant.content.trim() && assistant.reasoning.trim()) {
+          assistant.content = assistant.reasoning.trim()
+          assistant.reasoning = ''
+        }
+        delete assistant.tool_calls
+        if (wrapUp && !assistant.content.trim()) assistant.content = `(I stopped because ${wrapUp}.)`
+        assistant.status = 'done'
+        this.changed(chat, assistant)
+        return
+      }
+      recoveries = 0
+
+      if (wrapUp) {
+        // The model called tools although they are switched off: its reply is the final one.
+        delete assistant.tool_calls
+        if (!assistant.content.trim()) assistant.content = `(I stopped because ${wrapUp}.)`
+        assistant.status = 'done'
+        this.changed(chat, assistant)
+        return
+      }
+
+      // History must stay valid for the server: unparseable arguments are never sent back,
+      // and repaired ones are sent in their repaired form.
+      const prepared = finalCalls.map((c) => ({ call: c, parsed: parseToolArgs(c.function.arguments, step.finish !== 'length') }))
+      for (const { call, parsed } of prepared) {
+        if (parsed.error) call.function.arguments = '{}'
+        else if (parsed.repaired) call.function.arguments = JSON.stringify(parsed.args)
+      }
+      assistant.tool_calls = finalCalls
+      assistant.status = 'done'
+      this.changed(chat, assistant)
+
+      // Create a result slot for every call first, so the history stays valid even if stopped.
+      const results: ToolMessage[] = prepared.map(({ call, parsed }) => ({
+        id: uid(),
+        role: 'tool',
+        tool_call_id: call.id,
+        name: call.function.name,
+        args: parsed.error ? call.function.arguments : parsed.repaired ? JSON.stringify(parsed.args) : call.function.arguments,
+        content: '',
+        status: 'pending',
+        createdAt: Date.now()
+      }))
+      // Keep the raw text of invalid calls, for the error message and the card.
+      prepared.forEach(({ call, parsed }, i) => {
+        if (parsed.error) results[i].args = step.rawArgs.get(call.id) ?? '{}'
+      })
+      for (const r of results) this.push(chat, r)
+      usedTools = true
+      guard.toolCalls += results.length
+
+      const outcomes = await this.runBatch(chat, results, tools, signal, guard, step.finish === 'length')
+      if (signal.aborted) return
+
+      malformedSteps = outcomes.every((o) => o.bad) ? malformedSteps + 1 : 0
+      if (malformedSteps >= MAX_MALFORMED_STEPS) wrapUpNow('the model kept sending invalid tool calls')
+      else if (outcomes.some((o) => o.loop === 'stop')) wrapUpNow('the same tool call kept returning the same result')
+      else if (guard.recordStep(outcomes.every((o) => o.failed || o.bad))) wrapUpNow('tool calls failed several times in a row')
+    }
+  }
+
+  /** One request to the model: streams the reply into `assistant` and returns what else came back. */
+  private async streamStep(
+    chat: Chat,
+    assistant: AssistantMessage,
+    body: Record<string, unknown>,
+    settings: Settings,
+    signal: AbortSignal
+  ): Promise<StepResult> {
+    const calls: ToolCall[] = []
+    const rawArgs = new Map<string, string>()
+    let finish: string | null | undefined
+    let usage: StepResult['usage']
+    let lastToolEmit = 0
+
+    for await (const chunk of streamChat({ ...settings, body, signal }) as AsyncIterable<StreamChunk>) {
+      if (chunk.usage?.prompt_tokens !== undefined || chunk.usage?.completion_tokens !== undefined) {
+        usage = { prompt: chunk.usage.prompt_tokens ?? 0, completion: chunk.usage.completion_tokens ?? 0 }
+      }
+      if (chunk.prompt_progress) this.promptProgress(chat, assistant.id, chunk.prompt_progress)
+      const choice = chunk.choices?.[0]
+      if (choice?.finish_reason) finish = choice.finish_reason
+      const delta = choice?.delta
+      if (!delta) continue
+      const content = delta.content ?? ''
+      const reasoning = delta.reasoning_content ?? ''
+      if (content || reasoning) {
+        assistant.content += content
+        assistant.reasoning += reasoning
+        this.deps.store.save(chat)
+        this.emit({ chatId: chat.id, type: 'delta', messageId: assistant.id, content, reasoning })
+      }
+      for (const tc of delta.tool_calls ?? []) {
+        const slot = (calls[tc.index ?? 0] ??= { id: '', type: 'function', function: { name: '', arguments: '' } })
+        if (tc.id) slot.id = tc.id
+        if (tc.function?.name) slot.function.name += tc.function.name
+        if (tc.function?.arguments) slot.function.arguments += tc.function.arguments
+      }
+      if (delta.tool_calls && Date.now() - lastToolEmit > 150) {
+        lastToolEmit = Date.now()
+        assistant.tool_calls = calls.filter(Boolean)
+        this.changed(chat, assistant)
+      }
+    }
+    for (const c of calls) if (c?.function.name) {
+      if (!c.id) c.id = `call_${uid()}`
+      rawArgs.set(c.id, c.function.arguments)
+    }
+    return { calls, finish, usage, rawArgs }
+  }
+
+  /**
+   * Runs the calls of one model reply. Read-only calls that sit next to each other run at the same
+   * time; anything that may change files runs alone, in the order the model gave.
+   */
+  private async runBatch(
+    chat: Chat,
+    results: ToolMessage[],
+    tools: Tool[],
+    signal: AbortSignal,
+    guard: RunGuard,
+    truncated: boolean
+  ): Promise<CallOutcome[]> {
+    const outcomes: CallOutcome[] = new Array(results.length)
+    const runOne = async (i: number) => {
+      const result = results[i]
+      if (signal.aborted) {
+        result.status = 'cancelled'
+        result.content = 'Cancelled by the user.'
+        this.changed(chat, result)
+        outcomes[i] = { bad: false, failed: false, loop: 'ok' }
+        return
+      }
+      outcomes[i] = await this.runTool(chat, result, tools, signal, guard, truncated)
+    }
+    const readOnly = (r: ToolMessage) => {
+      const tool = resolveTool(r.name, tools)
+      return !!tool && isReadOnly(tool)
+    }
+    for (let i = 0; i < results.length; ) {
+      if (!readOnly(results[i])) {
+        await runOne(i++)
+        continue
+      }
+      const group: Promise<void>[] = []
+      while (i < results.length && readOnly(results[i])) group.push(runOne(i++))
+      await Promise.all(group)
+    }
+    return outcomes
+  }
+
+  /**
+   * One turn through the Claude Code CLI. It runs its own tool loop; we mirror its text, thinking
+   * and tool calls into the chat (tool calls are display-only: Claude Code already ran them).
+   */
+  private async loopClaudeCode(chat: Chat, agent: AgentDefinition, signal: AbortSignal): Promise<void> {
+    const settings = this.deps.getSettings()
+    const lastUser = chat.messages.findLast((m) => m.role === 'user')
+    if (!lastUser) return
+    const workspace = path.resolve(expandHome(agent.workspaceDir || settings.workspaceDir))
+    // Claude Code runs its own tools, so snapshot the workspace up front (nothing to undo when it only plans).
+    if (agent.permissionMode !== 'plan') await this.ensureCheckpoint(chat, workspace, true)
+
+    let prompt = lastUser.content
+    const images = (lastUser.images ?? []).flatMap((ref) => {
+      const img = this.deps.images.load(ref.id)
+      return img ? [{ mimeType: img.mimeType, data: img.data.toString('base64') }] : []
+    })
+    if (!chat.claudeSessionId) {
+      // New session (first message, regenerate, or switched agent): replay earlier turns as text.
+      const history = transcript(chat.messages.slice(0, chat.messages.indexOf(lastUser)))
+      if (history) prompt = `Earlier in this conversation:\n${history}\n\nCurrent message:\n${prompt}`
+    }
+
+    const byApiId = new Map<string, AssistantMessage>() // API message id -> our message
+    const streamed = new Set<string>() // API message ids whose text arrived as deltas
+    const toolMsgs = new Map<string, ToolMessage>() // tool_use id -> our tool message
+    let current: AssistantMessage | undefined
+    let failure: string | undefined
+
+    const open = (apiId: string): AssistantMessage => {
+      let m = byApiId.get(apiId)
+      if (!m) {
+        m = { id: uid(), role: 'assistant', content: '', reasoning: '', status: 'streaming', createdAt: Date.now() }
+        byApiId.set(apiId, m)
+        this.push(chat, m)
+      }
+      current = m
+      return m
+    }
+    const settle = (status: 'done' | 'stopped' | 'error') => {
+      for (const m of byApiId.values()) {
+        if (m.status !== 'streaming') continue
+        m.status = status
+        this.changed(chat, m)
+      }
+      for (const t of toolMsgs.values()) {
+        if (t.status !== 'running') continue
+        t.status = 'cancelled'
+        t.content = 'Cancelled.'
+        this.changed(chat, t)
+      }
+    }
+
+    // Delegation tools reach Claude Code through our MCP server (mcp__octo__agent__<id>). The chat shows
+    // them like OctoCoder's own delegation (agent__<id>): "Delegate to <agent>" and an Open chat link.
+    const shown = (name: string) => (name.startsWith(OCTO_MCP_PREFIX) ? name.slice(OCTO_MCP_PREFIX.length) : name)
+    const waiters = new Map<string, Array<(m: ToolMessage) => void>>()
+    const addCard = (id: string, rawName: string, input: unknown): ToolMessage => {
+      const name = shown(rawName)
+      const tm: ToolMessage = {
+        id: uid(),
+        role: 'tool',
+        tool_call_id: id,
+        name,
+        args: JSON.stringify(input ?? {}),
+        content: '',
+        status: 'running',
+        createdAt: Date.now()
+      }
+      toolMsgs.set(id, tm)
+      this.push(chat, tm)
+      for (const w of waiters.get(id) ?? []) w(tm)
+      waiters.delete(id)
+      return tm
+    }
+    const addToolCall = (m: AssistantMessage, b: ClaudeBlock) => {
+      if (!m.tool_calls?.some((c) => c.id === b.id)) {
+        m.tool_calls = [
+          ...(m.tool_calls ?? []),
+          { id: b.id!, type: 'function', function: { name: shown(b.name ?? 'tool'), arguments: JSON.stringify(b.input ?? {}) } }
+        ]
+        this.changed(chat, m)
+      }
+      if (!toolMsgs.has(b.id!)) addCard(b.id!, b.name ?? 'tool', b.input)
+    }
+
+    // The agents this one may delegate to are served to Claude Code as tools (mcp__octo__agent__<id>), so
+    // delegation works as for any other agent: its own chat nested under this one. Not while only planning.
+    const chain = this.chains.get(chat.id) ?? [agent.id]
+    const delegates = agent.permissionMode === 'plan' ? [] : this.delegationTools(agent, chain)
+    // The app's own memory tools, so Claude Code writes to OctoCoder's memory (shown back each turn and in
+    // the memory UI) instead of its own per-folder memory, which the app never reads. Bridged over the same
+    // MCP server as delegation, so they appear to Claude Code as mcp__octo__remember / mcp__octo__forget.
+    const memTools = agent.memory === false ? [] : this.memoryTools(agent)
+    const canon = (v: unknown): string =>
+      JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))) : x))
+    /** The card of a delegation call: made from Claude Code's tool_use event, which arrives before the call does. */
+    const delegationCard = async (name: string, args: Record<string, unknown>): Promise<ToolMessage> => {
+      const wanted = canon(args)
+      for (let i = 0; i < 100; i++) {
+        for (const tm of toolMsgs.values()) {
+          if (tm.name === name && !tm.childChatId && canon(parseToolArgs(tm.args, true).args ?? {}) === wanted) return tm
+        }
+        await delay(50, signal)
+        if (signal.aborted) break
+      }
+      return addCard(`call_${uid()}`, `${OCTO_MCP_PREFIX}${name}`, args)
+    }
+    const extra: ExtraTools | undefined =
+      delegates.length || memTools.length
+        ? {
+            tools: [...memTools, ...delegates].map((t) => ({
+              name: t.name,
+              description: t.description,
+              inputSchema: t.parameters
+            })),
+            call: async (name, args) => {
+              const mem = memTools.find((t) => t.name === name)
+              if (mem) return String(await mem.run(args, {} as ToolContext))
+              const tool = delegates.find((t) => t.name === name)
+              if (!tool?.agentId) throw new Error(`There is no agent tool named ${name}`)
+              const problem = validateArgs(tool.parameters, args)
+              if (problem) throw new Error(problem)
+              const card = await delegationCard(name, args)
+              return this.delegate(chat, card, tool.agentId, args, signal)
+            }
+          }
+        : undefined
+
+    // Permission requests from Claude Code arrive over a local MCP server, separately from the
+    // event stream, so the tool's card may not exist yet: wait briefly, then create it.
+    const permission = await registerPermissionHandler(async (req: PermissionRequest): Promise<PermissionDecision> => {
+      if (this.chatAllowed.get(chat.id)?.has(req.toolName)) return { allow: true }
+      let card = req.toolUseId ? toolMsgs.get(req.toolUseId) : undefined
+      if (!card && req.toolUseId) {
+        const id = req.toolUseId
+        card = await new Promise<ToolMessage | undefined>((resolve) => {
+          const timer = setTimeout(() => resolve(undefined), 1500)
+          waiters.set(id, [...(waiters.get(id) ?? []), (m) => (clearTimeout(timer), resolve(m))])
+        })
+      }
+      card ??= addCard(req.toolUseId ?? `call_${uid()}`, req.toolName, req.input)
+
+      // The app's own memory tools run without asking, as they do for local agents.
+      if (memTools.some((t) => `${OCTO_MCP_PREFIX}${t.name}` === req.toolName)) {
+        card.status = 'running'
+        this.changed(chat, card)
+        return { allow: true }
+      }
+
+      const delegate = delegates.find((t) => `${OCTO_MCP_PREFIX}${t.name}` === req.toolName)
+      if (delegate) {
+        // Same rule as for other agents: delegating runs without asking unless the agent or Settings say to ask.
+        const override = agent.toolApproval?.[delegate.name]
+        if (override ? override === 'auto' : toolPermission(settings, delegate).autoApprove) {
+          card.status = 'running'
+          this.changed(chat, card)
+          return { allow: true }
+        }
+      }
+
+      if (req.toolName === 'AskUserQuestion') {
+        // Claude Code's question tool: show each question in the card and hand the answers back
+        // through updatedInput (a map of question text -> chosen label(s)).
+        const raw = Array.isArray(req.input.questions) ? (req.input.questions as any[]) : []
+        const answers: Record<string, string> = {}
+        for (const q of raw) {
+          const text = String(q?.question ?? '')
+          const options: string[] = Array.isArray(q?.options)
+            ? q.options.map((o: any) => String(typeof o === 'string' ? o : (o?.label ?? ''))).filter(Boolean)
+            : []
+          const question: UserQuestion = options.length
+            ? { kind: q?.multiSelect ? 'multiple' : 'select', question: text, options }
+            : { kind: 'text', question: text }
+          const answer = await this.askUser(chat, card, question, signal)
+          if (!answer || signal.aborted) {
+            card.status = 'cancelled'
+            card.content = 'The user skipped the question.'
+            this.changed(chat, card)
+            return { allow: false, message: 'The user dismissed the question without answering.' }
+          }
+          const parts = [...(answer.selected ?? []), ...(answer.other?.trim() ? [answer.other.trim()] : [])]
+          if (answer.text?.trim()) parts.push(answer.text.trim())
+          answers[text] = parts.join(', ')
+        }
+        card.status = 'running'
+        this.changed(chat, card)
+        return { allow: true, updatedInput: { ...req.input, answers } }
+      }
+
+      const decision = await this.awaitApproval(chat, card, signal)
+      if (decision === 'cancel' || signal.aborted) {
+        card.status = 'cancelled'
+        card.content = 'Cancelled by the user.'
+        this.changed(chat, card)
+        return { allow: false, message: 'The user stopped this run.' }
+      }
+      if (decision === 'deny') {
+        card.status = 'denied'
+        card.content = 'The user declined to run this tool call.'
+        this.changed(chat, card)
+        return { allow: false, message: 'The user declined this tool call. Do not retry it; ask what to do instead.' }
+      }
+      if (decision === 'always' || decision === 'chat') this.allowInChat(chat.id, req.toolName)
+      card.status = 'running'
+      this.changed(chat, card)
+      return { allow: true }
+    }, extra)
+
+    try {
+      for await (const ev of streamClaudeCode({
+        command: settings.claudePath,
+        cwd: workspace,
+        prompt,
+        images,
+        systemPrompt: (
+          renderSystemPrompt(agent, settings, agent.memory === false ? '' : formatMemory(this.deps.memory.read(agent.id), true)).trim() +
+          delegationNote(delegates, this.deps.getAgents())
+        ).trim(),
+        model: this.modelFor(chat, agent),
+        permissionMode: agent.permissionMode,
+        permissionMcpConfig: permission.mcpConfig,
+        // Claude Code's own sub-agents would bypass the chats, limits and rules above: use ours instead.
+        disallowedTools: delegates.length ? CLAUDE_BUILTIN_SUBAGENTS : undefined,
+        toolTimeoutMs: delegates.length ? DELEGATION_TIMEOUT_MS : undefined,
+        effort: chat.effort ?? agent.effort,
+        sessionId: chat.claudeSessionId,
+        signal
+      })) {
+        if (ev.session_id && ev.session_id !== chat.claudeSessionId) {
+          chat.claudeSessionId = ev.session_id
+          this.deps.store.save(chat)
+        }
+
+        if (ev.type === 'stream_event' && ev.event) {
+          const se = ev.event
+          if (se.type === 'message_start' && se.message?.id) {
+            streamed.add(se.message.id)
+            open(se.message.id)
+          } else if (se.type === 'content_block_delta' && current) {
+            const content = se.delta?.type === 'text_delta' ? (se.delta.text ?? '') : ''
+            const reasoning = se.delta?.type === 'thinking_delta' ? (se.delta.thinking ?? '') : ''
+            if (content || reasoning) {
+              current.content += content
+              current.reasoning += reasoning
+              this.deps.store.save(chat)
+              this.emit({ chatId: chat.id, type: 'delta', messageId: current.id, content, reasoning })
+            }
+          }
+        } else if (ev.type === 'assistant' && ev.message) {
+          const apiId = ev.message.id ?? uid()
+          const m = open(apiId)
+          const blocks: ClaudeBlock[] = Array.isArray(ev.message.content) ? ev.message.content : []
+          const fresh = !streamed.has(apiId)
+          for (const b of blocks) {
+            if (fresh && b.type === 'text') m.content += b.text ?? ''
+            else if (fresh && b.type === 'thinking') m.reasoning += b.thinking ?? ''
+            else if (b.type === 'tool_use' && b.id) addToolCall(m, b)
+          }
+          if (fresh) this.changed(chat, m)
+        } else if (ev.type === 'user' && Array.isArray(ev.message?.content)) {
+          for (const b of ev.message.content as ClaudeBlock[]) {
+            const tm = b.type === 'tool_result' && b.tool_use_id ? toolMsgs.get(b.tool_use_id) : undefined
+            if (!tm || tm.status === 'denied' || tm.status === 'cancelled') continue
+            tm.status = b.is_error ? 'error' : 'done'
+            // Claude Code returns pictures it read (a PNG file, a screenshot from an MCP tool) as image blocks.
+            const pics = blockImages(b.content)
+            if (pics.length) {
+              const saved = this.deps.images.saveBase64(pics)
+              if (saved.refs.length) tm.images = saved.refs
+            }
+            tm.content = truncate(blockText(b.content) || (tm.images?.length ? `[${tm.images.length} image${tm.images.length === 1 ? '' : 's'}]` : '(no output)'))
+            this.changed(chat, tm)
+          }
+        } else if (ev.type === 'result' && ev.is_error) {
+          failure = ev.result || 'Claude Code reported an error'
+        }
+      }
+    } catch (err) {
+      if (signal.aborted) return settle('stopped')
+      failure = describeError(err)
+    } finally {
+      permission.dispose()
+    }
+
+    if (signal.aborted) return settle('stopped')
+    if (failure) {
+      settle('error')
+      const last = [...byApiId.values()].at(-1)
+      if (last) {
+        last.error = failure
+        this.changed(chat, last)
+      } else {
+        // Nothing streamed (e.g. the CLI is missing): show the error on a message of its own.
+        this.push(chat, {
+          id: uid(),
+          role: 'assistant',
+          content: '',
+          reasoning: '',
+          status: 'error',
+          error: failure,
+          createdAt: Date.now()
+        })
+      }
+      throw new Error(failure)
+    }
+    settle('done')
+  }
+
+  private async runTool(
+    chat: Chat,
+    msg: ToolMessage,
+    tools: Tool[],
+    signal: AbortSignal,
+    guard: RunGuard,
+    truncated: boolean
+  ): Promise<CallOutcome> {
+    const settings = this.deps.getSettings()
+    const agent = this.agentFor(chat)
+    const outcome: CallOutcome = { bad: false, failed: false, loop: 'ok' }
+    const finish = (status: ToolMessage['status'], content: string): CallOutcome => {
+      msg.status = status
+      msg.content = truncate(content)
+      if (status === 'error') outcome.failed = true
+      this.changed(chat, msg)
+      return outcome
+    }
+
+    const tool = resolveTool(msg.name, tools)
+    if (!tool) {
+      outcome.bad = true
+      const names = tools.map((t) => t.name).slice(0, 40).join(', ')
+      return finish(
+        'error',
+        `Error: there is no tool named '${msg.name}' available to the ${agent.name} agent (unknown, disabled, not allowed, or its MCP server is not connected). Available tools: ${names || '(none)'}.`
+      )
+    }
+    if (tool.name !== msg.name) {
+      msg.name = tool.name // the model wrote it slightly differently
+      this.changed(chat, msg)
+    }
+
+    const parsed = parseToolArgs(msg.args, !truncated)
+    if (parsed.error) {
+      outcome.bad = true
+      const cutOff = truncated
+        ? ' Your reply hit the output length limit, so the arguments were cut off. Send a smaller call (for a large file, write it in several parts).'
+        : ''
+      return finish('error', `Error: ${parsed.error}.${cutOff} Send the call again with valid JSON arguments. You sent: ${msg.args.slice(0, 400)}`)
+    }
+    const args = parsed.args!
+    const problem = validateArgs(tool.parameters, args)
+    if (problem) {
+      outcome.bad = true
+      return finish('error', `Error: ${problem}`)
+    }
+
+    const workspaceDir = path.resolve(expandHome(agent.workspaceDir || settings.workspaceDir))
+    const ctx = this.toolContext(chat, msg, workspaceDir, signal)
+
+    // A preview shows the change for approval, and may reject the call before the user is asked.
+    if (tool.preview) {
+      try {
+        const diff = await tool.preview(args, ctx)
+        if (diff) {
+          msg.diff = diff
+          this.changed(chat, msg)
+        }
+      } catch (err) {
+        if (signal.aborted) return finish('cancelled', 'Cancelled by the user.')
+        return finish('error', `Error: ${(err as Error).message}`)
+      }
+    }
+
+    const override = agent.toolApproval?.[tool.name]
+    const autoApprove = override ? override === 'auto' : toolPermission(settings, tool).autoApprove
+    // "Allow in this chat" wins over asking, also over an agent's own "ask" for the tool.
+    if (!autoApprove && !this.chatAllowed.get(chat.id)?.has(tool.name)) {
+      const decision = await this.awaitApproval(chat, msg, signal)
+      if (decision === 'cancel' || signal.aborted) return finish('cancelled', 'Cancelled by the user.')
+      if (decision === 'deny') return finish('denied', 'The user declined to run this tool call.')
+      if (decision === 'chat') this.allowInChat(chat.id, tool.name)
+      if (decision === 'always') {
+        const current = this.deps.getSettings()
+        this.deps.setSettings({
+          tools: { ...current.tools, [msg.name]: { ...current.tools?.[msg.name], autoApprove: true } }
+        })
+      }
+    }
+
+    const changesWorkspace = !isReadOnly(tool) && !tool.agentId && !tool.server && !NO_WORKSPACE_CHANGES.has(tool.name)
+    if (changesWorkspace) await this.ensureCheckpoint(chat, workspaceDir, !tool.backsUp)
+
+    msg.status = 'running'
+    this.changed(chat, msg)
+    try {
+      const output = tool.agentId
+        ? await this.delegate(chat, msg, tool.agentId, args, signal)
+        : await tool.run(args, ctx)
+      if (signal.aborted) return finish('cancelled', 'Cancelled by the user.')
+      const split = splitToolOutput(output)
+      let text = split.text
+      if (split.images.length) {
+        // Pictures are stored next to the chat; the model gets them with its next request.
+        const saved = this.deps.images.saveBase64(split.images)
+        if (saved.refs.length) msg.images = saved.refs
+        if (saved.problems.length) text += `${text ? '\n' : ''}[${saved.problems.length} image(s) from this tool could not be used: ${[...new Set(saved.problems)].join('; ')}]`
+        else if (!text) text = `[${saved.refs.length} image${saved.refs.length === 1 ? '' : 's'}]`
+      }
+      // The same call with the same result again: the model is going in circles.
+      outcome.loop = guard.recordCall(callSignature(tool.name, args), text, !!tool.backsUp)
+      const repeat =
+        outcome.loop === 'ok'
+          ? ''
+          : `\n\n[OctoCoder: this exact call has returned this exact result several times. Do not repeat it. Try something different, or answer with what you have.]`
+      return finish('done', text + repeat)
+    } catch (err) {
+      if (signal.aborted) return finish('cancelled', 'Cancelled by the user.')
+      return finish('error', `Error: ${(err as Error).message}`)
+    }
+  }
+
+  /** What a running tool gets from the app: paths, questions, and the read-before-edit and undo bookkeeping. */
+  private toolContext(chat: Chat, msg: ToolMessage, workspaceDir: string, signal: AbortSignal): ToolContext {
+    const seen = () => {
+      let map = this.seenFiles.get(chat.id)
+      if (!map) this.seenFiles.set(chat.id, (map = new Map()))
+      return map
+    }
+    return {
+      workspaceDir,
+      signal,
+      resolvePath: (p) => resolvePath(p, workspaceDir),
+      ask: (question) => this.askUser(chat, msg, question, signal),
+      files: {
+        markRead: async (file) => {
+          try {
+            const st = await fs.stat(file)
+            seen().set(file, { mtimeMs: st.mtimeMs, size: st.size })
+          } catch {
+            seen().delete(file)
+          }
+        },
+        checkEditable: async (file) => {
+          let st
+          try {
+            st = await fs.stat(file)
+          } catch {
+            return null // a new file
+          }
+          const before = seen().get(file)
+          if (!before) return `You have not read ${file} yet. Read it with read_file first, so your change is based on its current content.`
+          if (before.mtimeMs !== st.mtimeMs || before.size !== st.size)
+            return `${file} changed since you read it (edited by you through a command, by the user, or by another program). Read it again with read_file first.`
+          return null
+        },
+        backup: async (file) => {
+          const owner = this.rootOf(chat)
+          const cp = this.currentCheckpoint(owner, workspaceDir)
+          if (!cp) return
+          await this.deps.checkpoints.backupFile(cp, owner.id, file)
+          this.deps.store.save(owner)
+        }
+      }
+    }
+  }
+
+  // --- checkpoints -----------------------------------------------------------------------------
+
+  /** The chat that started this work: checkpoints and undo belong to it, also for delegated agents. */
+  private rootOf(chat: Chat): Chat {
+    let current = chat
+    for (let i = 0; i < 10 && current.parentId; i++) {
+      const parent = this.deps.store.get(current.parentId)
+      if (!parent) break
+      current = parent
+    }
+    return current
+  }
+
+  private currentCheckpoint(owner: Chat, workspace: string): Checkpoint | undefined {
+    const turn = owner.messages.findLast((m) => m.role === 'user')
+    return turn ? owner.checkpoints?.find((c) => c.messageId === turn.id && c.workspace === workspace) : undefined
+  }
+
+  /** Takes the turn's checkpoint if this is the first change it makes. Never blocks the tool if it fails. */
+  private async ensureCheckpoint(chat: Chat, workspace: string, opaque: boolean): Promise<void> {
+    try {
+      const owner = this.rootOf(chat)
+      const turn = owner.messages.findLast((m) => m.role === 'user')
+      if (!turn) return
+      const wasPartial = this.currentCheckpoint(owner, workspace)?.partial
+      const { checkpoint, created } = await this.deps.checkpoints.ensure(owner, turn.id, workspace, opaque)
+      if (created || checkpoint.partial !== wasPartial) {
+        this.deps.store.save(owner)
+        this.emit({ chatId: owner.id, type: 'checkpoint', checkpoint: structuredClone(checkpoint) })
+      }
+    } catch (err) {
+      console.error('Checkpoint failed:', (err as Error).message)
+    }
+  }
+
+  /** Forgets a chat's checkpoints and read-file state (the chat was deleted). */
+  forgetChat(chat: Chat): void {
+    this.seenFiles.delete(chat.id)
+    void this.deps.checkpoints.drop(chat.id, chat.checkpoints ?? [], true)
+  }
+
+  /**
+   * Goes back to before the turn that started at `messageId`: restores the workspace and, in mode
+   * "both", also removes that message and everything after it.
+   */
+  async rewind(chatId: string, messageId: string, mode: 'files' | 'both'): Promise<RewindResult> {
+    const chat = this.requireIdle(chatId)
+    if (chat.parentId) throw new Error('Rewind from the chat that started this work')
+    const index = chat.messages.findIndex((m) => m.id === messageId && m.role === 'user')
+    if (index === -1) throw new Error('Message not found')
+    const target = chat.messages[index] as Extract<Message, { role: 'user' }>
+
+    const turns = new Set(chat.messages.slice(index).filter((m) => m.role === 'user').map((m) => m.id))
+    const affected = (chat.checkpoints ?? []).filter((c) => turns.has(c.messageId)).sort((a, b) => a.createdAt - b.createdAt)
+
+    let summary = 'No files had been changed.'
+    if (affected.length) {
+      const r = await this.deps.checkpoints.restore(chat.id, affected)
+      const parts = [`Restored ${r.restored} file${r.restored === 1 ? '' : 's'}`]
+      if (r.removed) parts.push(`removed ${r.removed} that did not exist before`)
+      summary = parts.join(', ') + '.'
+      if (r.partial) summary += ' Shell commands run outside a git repository cannot be undone.'
+      if (r.safetyRefs.length) summary += ` The state before this undo is kept in git: ${r.safetyRefs.join('; ')}.`
+      await this.deps.checkpoints.drop(chat.id, affected)
+      chat.checkpoints = (chat.checkpoints ?? []).filter((c) => !affected.includes(c))
+    }
+    this.seenFiles.delete(chat.id) // what the model read is no longer what is on disk
+
+    let draft: string | undefined
+    let draftImages: ImageUpload[] | undefined
+    if (mode === 'both') {
+      for (const child of this.deps.store.all().filter((c) => c.parentId === chat.id && c.createdAt >= target.createdAt)) {
+        this.deps.images.removeFromChat(child)
+        this.deps.store.delete(child.id)
+      }
+      // The message's pictures go back into the composer; their files are removed with the messages.
+      draftImages = (target.images ?? []).flatMap((ref) => {
+        const img = this.deps.images.load(ref.id)
+        return img ? [{ name: ref.name, mimeType: img.mimeType, data: img.data.toString('base64') }] : []
+      })
+      this.deps.images.removeFromMessages(chat.messages.slice(index))
+      chat.messages.splice(index)
+      delete chat.claudeSessionId // Claude Code's own session still remembers the removed turns
+      draft = target.content
+    } else {
+      this.notice(
+        chat,
+        'info',
+        `The user undid the file changes made since their message "${target.content.replace(/\s+/g, ' ').slice(0, 80)}". Files in the workspace are back to how they were before. Do not assume your earlier edits exist, and read a file again before editing it.`
+      )
+    }
+    chat.updatedAt = Date.now()
+    this.deps.store.saveNow(chat)
+    this.emit({ chatId: chat.id, type: 'chat-updated', meta: this.meta(chat) })
+    return { chat: structuredClone(chat), summary, draft, draftImages: draftImages?.length ? draftImages : undefined }
+  }
+
+  /** Marks a tool call as needing approval and waits for the user's decision in the chat. */
+  private async awaitApproval(chat: Chat, msg: ToolMessage, signal: AbortSignal): Promise<Decision> {
+    // Register the handler before announcing, so an immediate answer is never lost.
+    const key = `${chat.id}:${msg.id}`
+    const decided = new Promise<Decision>((resolve) => {
+      this.approvals.set(key, (d) => {
+        this.approvals.delete(key)
+        resolve(d)
+      })
+    })
+    if (signal.aborted) this.approvals.get(key)?.('cancel')
+    msg.status = 'awaiting-approval'
+    this.changed(chat, msg)
+    this.emit({ chatId: chat.id, type: 'chat-updated', meta: this.meta(chat) })
+    this.deps.onApprovalNeeded?.(chat, msg)
+    const waitStart = Date.now()
+    const decision = await decided
+    this.guards.get(chat.id)?.pause(Date.now() - waitStart)
+    this.emit({ chatId: chat.id, type: 'chat-updated', meta: this.meta(chat) })
+    return decision
+  }
+
+  /** Shows a question on the tool call and waits for the user's answer (null if skipped or stopped). */
+  private async askUser(
+    chat: Chat,
+    msg: ToolMessage,
+    question: UserQuestion,
+    signal: AbortSignal
+  ): Promise<QuestionAnswer | null> {
+    const key = `${chat.id}:${msg.id}`
+    // Register the handler before announcing, so an immediate answer is never lost.
+    const answered = new Promise<QuestionAnswer | null>((resolve) => {
+      this.questions.set(key, (a) => {
+        this.questions.delete(key)
+        resolve(a)
+      })
+    })
+    if (signal.aborted) this.questions.get(key)?.(null)
+    msg.question = question
+    // The agent may answer for a user who stays silent (off by default: wait as long as it takes).
+    const timeout = this.deps.getAgents().find((a) => a.id === chat.agentId)?.questionTimeout
+    let timer: NodeJS.Timeout | undefined
+    if (timeout?.enabled && timeout.seconds > 0) {
+      msg.questionDeadline = Date.now() + timeout.seconds * 1000
+      timer = setTimeout(() => {
+        const text = timeout.response.trim() || DEFAULT_QUESTION_TIMEOUT.response
+        this.questions.get(key)?.(question.kind === 'text' ? { text, timedOut: true } : { other: text, timedOut: true })
+      }, timeout.seconds * 1000)
+    } else delete msg.questionDeadline
+    msg.status = 'awaiting-input'
+    this.changed(chat, msg)
+    this.emit({ chatId: chat.id, type: 'chat-updated', meta: this.meta(chat) })
+    this.deps.onApprovalNeeded?.(chat, msg)
+    const waitStart = Date.now()
+    const answer = await answered
+    clearTimeout(timer)
+    this.guards.get(chat.id)?.pause(Date.now() - waitStart)
+    msg.status = 'running'
+    this.changed(chat, msg)
+    this.emit({ chatId: chat.id, type: 'chat-updated', meta: this.meta(chat) })
+    return answer
+  }
+
+  /** Runs a task with another agent in a child chat and returns its final answer. */
+  private async delegate(
+    parent: Chat,
+    msg: ToolMessage,
+    agentId: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal
+  ): Promise<string> {
+    const sub = this.deps.getAgents().find((a) => a.id === agentId)
+    if (!sub) throw new Error(`The agent "${agentId}" no longer exists`)
+    const task = String(args.task ?? '').trim()
+    if (!task) throw new Error('"task" is required')
+    const context = typeof args.context === 'string' && args.context.trim() ? `\n\nContext:\n${args.context.trim()}` : ''
+
+    const child = this.deps.store.create({
+      title: `${sub.name}: ${task.replace(/\s+/g, ' ').slice(0, 60)}`,
+      agentId: sub.id,
+      parentId: parent.id,
+      automationId: parent.automationId
+    })
+    msg.childChatId = child.id
+    this.changed(parent, msg)
+    this.emit({ chatId: child.id, type: 'chat-updated', meta: this.meta(child) })
+    this.push(child, { id: uid(), role: 'user', content: task + context, createdAt: Date.now() })
+
+    const error = await this.run(child, signal, this.chains.get(parent.id) ?? [this.agentFor(parent).id])
+    if (error) throw new Error(`The ${sub.name} agent did not finish: ${error}`)
+    const answer = child.messages.findLast((m): m is AssistantMessage => m.role === 'assistant' && !!m.content.trim())
+    return answer?.content ?? `(the ${sub.name} agent returned no answer)`
+  }
+
+  /**
+   * Asks the model to summarize the conversation and adds the summary as a compaction message: from then
+   * on the model sees the summary instead of the messages before it. Runs inside a run of the chat.
+   */
+  private async summarize(
+    chat: Chat,
+    signal: AbortSignal,
+    opts: { auto?: boolean; instructions?: string } = {}
+  ): Promise<CompactionMessage> {
+    const agent = this.agentFor(chat)
+    const settings = this.deps.getSettings()
+    const instructions = opts.instructions?.trim() || undefined
+    const msg: CompactionMessage = {
+      id: uid(),
+      role: 'compaction',
+      content: '',
+      status: 'running',
+      ...(opts.auto ? { auto: true } : {}),
+      ...(instructions ? { instructions } : {}),
+      tokensBefore: contextTokens(chat.messages).tokens,
+      createdAt: Date.now()
+    }
+    this.push(chat, msg)
+    const prompt = summaryPrompt(instructions)
+    try {
+      const raw =
+        this.harnessFor(chat, agent) === 'claude-code'
+          ? await this.summarizeWithClaudeCode(chat, agent, settings, msg, prompt, signal)
+          : await this.summarizeWithServer(chat, agent, settings, msg, prompt, signal)
+      if (signal.aborted) throw new Error('Stopped')
+      const summary = raw.replace(/<think>[\s\S]*?<\/think>/g, '').trim()
+      if (!summary) throw new Error('The model returned an empty summary')
+      msg.content = summary
+      msg.status = 'done'
+      delete chat.claudeSessionId // the next Claude Code turn starts a new session from the summary
+      this.seenFiles.delete(chat.id) // file contents read before are out of view: read again before editing
+    } catch (err) {
+      msg.content = ''
+      if (signal.aborted) msg.status = 'stopped'
+      else {
+        msg.status = 'error'
+        msg.error = describeError(err)
+      }
+    }
+    this.changed(chat, msg)
+    return msg
+  }
+
+  /** Summary from the OpenAI-compatible server: the same request as a reply (so the server can reuse its prompt cache), plus the summary prompt. */
+  private async summarizeWithServer(
+    chat: Chat,
+    agent: AgentDefinition,
+    settings: Settings,
+    msg: CompactionMessage,
+    prompt: string,
+    signal: AbortSignal
+  ): Promise<string> {
+    const tools = this.toolsForAgent(agent, this.chains.get(chat.id) ?? [agent.id])
+    const memory = agent.memory === false ? '' : formatMemory(this.deps.memory.read(agent.id), true)
+    const hasPictures = activeHistory(chat.messages).some((m) => (m.role === 'user' || m.role === 'tool') && !!m.images?.length)
+    const sendImages = !hasPictures || (await serverSupportsVision(settings)) !== false
+
+    const request = async (trim: boolean): Promise<string> => {
+      const messages = buildApiMessages(chat, agent, settings, memory, this.deps.images, sendImages && !trim, trim ? SUMMARY_TOOL_CHARS : 0)
+      messages.push({ role: 'user', content: prompt })
+      const body: Record<string, unknown> = {
+        model: this.modelFor(chat, agent) || settings.model,
+        messages,
+        temperature: agent.temperature ?? settings.temperature,
+        stream_options: { include_usage: true }
+      }
+      // Think as hard as for a reply in this chat (see agentLoop).
+      const effort = chat.effort ?? agent.effort
+      if (effort) body.reasoning_effort = effort === 'xhigh' || effort === 'max' ? 'high' : effort
+      if (await isLlamaCpp(settings)) body.return_progress = true
+      // Same tool definitions as a normal request (they are part of the cached prompt), but none may be called.
+      if (tools.length) {
+        body.tools = tools.map(toOpenAI)
+        body.tool_choice = 'none'
+      }
+      let content = ''
+      let reasoning = ''
+      let usage: CompactionMessage['usage']
+      for await (const chunk of streamChat({ ...settings, body, signal }) as AsyncIterable<StreamChunk>) {
+        if (chunk.usage?.prompt_tokens !== undefined || chunk.usage?.completion_tokens !== undefined)
+          usage = { prompt: chunk.usage.prompt_tokens ?? 0, completion: chunk.usage.completion_tokens ?? 0 }
+        if (chunk.prompt_progress) this.promptProgress(chat, msg.id, chunk.prompt_progress)
+        const delta = chunk.choices?.[0]?.delta
+        const thought = delta?.reasoning_content ?? ''
+        const text = delta?.content ?? ''
+        if (!text && !thought) continue
+        content += text
+        reasoning += thought
+        msg.content += text
+        msg.reasoning = (msg.reasoning ?? '') + thought
+        this.deps.store.save(chat)
+        this.emit({ chatId: chat.id, type: 'delta', messageId: msg.id, content: text, reasoning: thought })
+      }
+      msg.usage = usage ?? { prompt: estimateRequestTokens(body), completion: estimateTokens(content + reasoning), estimated: true }
+      if (content.trim()) return content
+      // A model that never closes its think block: the whole answer arrives as reasoning, and it is the summary.
+      msg.reasoning = ''
+      return reasoning
+    }
+
+    for (let attempt = 0, trim = false; ; attempt++) {
+      try {
+        return await request(trim)
+      } catch (err) {
+        if (signal.aborted || attempt >= MAX_NETWORK_RETRIES) throw err
+        if (!trim && isContextOverflow(err)) trim = true
+        else if (!isTransient(err)) throw err
+        msg.content = ''
+        msg.reasoning = ''
+        this.changed(chat, msg)
+      }
+    }
+  }
+
+  /** Summary from Claude Code: continues its session (it holds the whole history) with every tool switched off. */
+  private async summarizeWithClaudeCode(
+    chat: Chat,
+    agent: AgentDefinition,
+    settings: Settings,
+    msg: CompactionMessage,
+    prompt: string,
+    signal: AbortSignal
+  ): Promise<string> {
+    let input = prompt
+    if (!chat.claudeSessionId) {
+      const history = transcript(chat.messages)
+      input = `The conversation so far:\n${history}\n\n${prompt}`
+    }
+    let streamedText = ''
+    let result: string | undefined
+    for await (const ev of streamClaudeCode({
+      command: settings.claudePath,
+      cwd: path.resolve(expandHome(agent.workspaceDir || settings.workspaceDir)),
+      prompt: input,
+      model: this.modelFor(chat, agent),
+      permissionMode: 'plan',
+      disallowedTools: CLAUDE_BUILTIN_TOOLS,
+      effort: chat.effort ?? agent.effort,
+      sessionId: chat.claudeSessionId,
+      signal
+    })) {
+      if (ev.type === 'stream_event' && ev.event?.type === 'content_block_delta') {
+        const text = ev.event.delta?.type === 'text_delta' ? (ev.event.delta.text ?? '') : ''
+        const thought = ev.event.delta?.type === 'thinking_delta' ? (ev.event.delta.thinking ?? '') : ''
+        if (!text && !thought) continue
+        streamedText += text
+        msg.content += text
+        msg.reasoning = (msg.reasoning ?? '') + thought
+        this.deps.store.save(chat)
+        this.emit({ chatId: chat.id, type: 'delta', messageId: msg.id, content: text, reasoning: thought })
+      } else if (ev.type === 'result') {
+        if (ev.is_error) throw new Error(ev.result || 'Claude Code could not write the summary')
+        result = ev.result
+      }
+    }
+    return result ?? streamedText
+  }
+
+  private async generateTitle(chat: Chat): Promise<void> {
+    const firstUser = chat.messages.find((m) => m.role === 'user')
+    if (!firstUser) return
+    const fallback = firstUser.content.replace(/\s+/g, ' ').trim().slice(0, 48) || (firstUser.images?.length ? 'Image' : DEFAULT_TITLE)
+    let title = fallback
+    try {
+      if (!firstUser.content.trim()) throw new Error('nothing to summarize')
+      if (this.harnessFor(chat, this.agentFor(chat)) === 'claude-code') throw new Error('no local model for titles')
+      const settings = this.deps.getSettings()
+      const res = await complete({
+        ...settings,
+        signal: AbortSignal.timeout(30000),
+        body: {
+          model: this.modelFor(chat, this.agentFor(chat)) || settings.model,
+          max_tokens: 24,
+          temperature: 0.3,
+          chat_template_kwargs: { enable_thinking: false },
+          messages: [
+            {
+              role: 'user',
+              content: `Write a short title (2-6 words) for a conversation that starts with the message below. Reply with the title only, no quotes or punctuation at the end.\n\n${firstUser.content.slice(0, 2000)}`
+            }
+          ]
+        }
+      })
+      const raw = res.choices?.[0]?.message?.content ?? ''
+      const cleaned = raw
+        .replace(/<think>[\s\S]*?<\/think>/g, '')
+        .replace(/^["'#*\s]+|["'.*\s]+$/g, '')
+        .split('\n')[0]
+        .slice(0, 60)
+      if (cleaned) title = cleaned
+    } catch {
+      // keep the fallback
+    }
+    // The user may have renamed or deleted the chat meanwhile.
+    if (this.deps.store.get(chat.id) !== chat || chat.title !== DEFAULT_TITLE) return
+    chat.title = title
+    this.deps.store.saveNow(chat)
+    this.emit({ chatId: chat.id, type: 'chat-updated', meta: this.meta(chat) })
+  }
+}
+
+/** What one streamed model request returned besides the reply text. */
+interface StepResult {
+  calls: ToolCall[]
+  finish?: string | null
+  usage?: { prompt: number; completion: number }
+  /** The arguments exactly as the model wrote them, by call id. */
+  rawArgs: Map<string, string>
+}
+
+function isReadOnly(tool: Tool): boolean {
+  return tool.readOnly ?? BUILTIN_READ_ONLY.has(tool.name)
+}
+
+/** Errors worth retrying: a server hiccup or dropped connection, not a refused connection or a bad request. */
+/** How servers say they cannot take images (llama.cpp answers with a 500 for this). */
+const IMAGE_REJECTED = /image input is not supported|mmproj|multimodal|does not support (image|vision)|\bvision\b/i
+
+/** How servers say a request does not fit in the model's context (llama.cpp, vLLM, OpenAI and others). */
+const CONTEXT_OVERFLOW =
+  /exceeds? (the )?(available |maximum )?context|context (length|size|window) (exceeded|is exceeded)|maximum context length|context_length_exceeded|prompt is too long|too many tokens|n_ctx/i
+
+function isContextOverflow(err: unknown): boolean {
+  return CONTEXT_OVERFLOW.test(describeError(err))
+}
+
+/** Whether there is anything new to summarize: a reply since the last compaction. */
+function canCompact(messages: Message[]): boolean {
+  return activeHistory(messages).some((m) => m.role === 'assistant' && m.status !== 'streaming' && (!!m.content.trim() || !!m.tool_calls?.length))
+}
+
+/** Whether the context has reached the automatic compaction threshold. */
+function needsCompaction(chat: Chat, settings: Settings): boolean {
+  const percent = Math.min(100, settings.autoCompact ?? 0)
+  if (percent <= 0 || settings.contextWindow <= 0 || !canCompact(chat.messages)) return false
+  return contextTokens(chat.messages).tokens >= (settings.contextWindow * percent) / 100
+}
+
+/** The request for a summary that replaces the conversation so far. */
+function summaryPrompt(instructions?: string): string {
+  return (
+    '[OctoCoder] The conversation so far is about to be replaced by a summary to free up context. Write that summary now. ' +
+    'Whoever reads it (you, later) will not see the earlier messages, so it must hold everything needed to carry on seamlessly. ' +
+    'Do not call any tools. Reply with the summary only, in Markdown, under these headings:\n' +
+    "1. **Request**: what the user asked for, with every explicit requirement and preference (quote them where wording matters). Quote the user's most recent message in full.\n" +
+    '2. **Done so far**: what has been done, the decisions made and why.\n' +
+    '3. **Files and code**: each file read, created or changed, with what matters about it (paths, function names, short key snippets).\n' +
+    '4. **Problems**: errors met and how they were fixed; approaches that did not work.\n' +
+    "5. **User feedback**: corrections and answers the user gave.\n" +
+    '6. **Current state and next step**: exactly what was being worked on just now, where it stopped, and what comes next. Say if nothing is pending.\n' +
+    'If an earlier summary is part of the conversation, carry over what still matters from it. Be complete about facts and brief in wording.' +
+    (instructions ? `\n\nThe user asks the summary to focus on: ${instructions}` : '')
+  )
+}
+
+/** How a compaction's summary is shown to the model, in place of the messages before it. */
+function compactionNote(summary: string): string {
+  return (
+    '[OctoCoder] The earlier part of this conversation was compacted to save context; this summary replaces it. ' +
+    'Files may have changed since and their contents are no longer in view, so read a file again before editing it. ' +
+    `Pick up from where the summary leaves off.\n\n${summary}`
+  )
+}
+
+function isTransient(err: unknown): boolean {
+  const e = err as Error & { cause?: { code?: string } }
+  if (/HTTP (5\d\d|429)\b/.test(e.message ?? '')) return true
+  const code = e.cause?.code
+  if (code && ['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'UND_ERR_SOCKET', 'UND_ERR_BODY_TIMEOUT'].includes(code)) return true
+  return /terminated|other side closed|socket hang up/i.test(e.message ?? '')
+}
+
+function delay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms)
+    function done() {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+    signal.addEventListener('abort', done)
+  })
+}
+
+function describeError(err: unknown): string {
+  const e = err as Error & { cause?: { code?: string; message?: string } }
+  if (e.cause?.code === 'ECONNREFUSED') return 'Could not connect to the model server (connection refused). Is it running?'
+  if (e.cause?.code === 'ETIMEDOUT' || e.cause?.code === 'EHOSTUNREACH')
+    return 'Could not reach the model server. Check the base URL in Settings.'
+  if (e.message === 'fetch failed' && e.cause?.message) return `Could not reach the model server: ${e.cause.message}`
+  return e.message || String(err)
+}
+
+/** The agent's prompt with placeholders filled in, plus the workspace's AGENTS.md files. */
+export function renderSystemPrompt(agent: AgentDefinition, settings: Settings, extra = ''): string {
+  const workspace = path.resolve(expandHome(agent.workspaceDir || settings.workspaceDir))
+  const prompt = agent.systemPrompt
+    .replaceAll('{{date}}', new Date().toLocaleDateString('en-US', { dateStyle: 'full' }))
+    .replaceAll('{{workspace}}', workspace)
+    .replaceAll('{{os}}', `${os.type()} ${os.release()} (${process.arch})`)
+    .replaceAll('{{agent}}', agent.name)
+  return (agent.readAgentsMd === false ? prompt : prompt + formatAgentsMd(readAgentsMd(workspace))) + extra
+}
+
+/** Converts stored chat history into the OpenAI chat format. */
+function buildApiMessages(
+  chat: Chat,
+  agent: AgentDefinition,
+  settings: Settings,
+  memory: string,
+  images: ImageStore,
+  sendImages = true,
+  /** Cut tool results to this many characters (0 = keep them whole). */
+  toolChars = 0
+): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = []
+  const system = renderSystemPrompt(agent, settings, memory).trim()
+  if (system) out.push({ role: 'system', content: system })
+
+  /** Message content with pictures: text first, then one image part per picture. */
+  const withImages = (text: string, refs: ImageRef[]): string | unknown[] => {
+    if (!sendImages) {
+      const note = `[${refs.length === 1 ? 'an image' : `${refs.length} images`} not shown: the model server cannot read images]`
+      return text ? `${text}\n${note}` : note
+    }
+    const parts: unknown[] = []
+    if (text) parts.push({ type: 'text', text })
+    for (const ref of refs) {
+      const url = images.dataUrl(ref.id)
+      parts.push(url ? { type: 'image_url', image_url: { url } } : { type: 'text', text: `[image ${ref.name ?? ref.id} is no longer available]` })
+    }
+    return parts
+  }
+
+  // Chat servers only take pictures in user messages, so a tool's pictures are sent in a user message
+  // right after the tool results of that step (the tool messages must stay together).
+  let toolImages: Array<{ tool: string; refs: ImageRef[] }> = []
+  const flushToolImages = () => {
+    if (!toolImages.length || !sendImages) return void (toolImages = [])
+    const parts: unknown[] = []
+    for (const { tool, refs } of toolImages) {
+      const label = `[OctoCoder] ${refs.length === 1 ? 'Image' : `${refs.length} images`} returned by the ${tool} tool:`
+      parts.push({ type: 'text', text: label }, ...(withImages('', refs) as unknown[]))
+    }
+    out.push({ role: 'user', content: parts })
+    toolImages = []
+  }
+
+  // A compaction's summary stands in for everything before it.
+  for (const m of chat.messages.slice(Math.max(0, lastCompaction(chat.messages)))) {
+    if (m.role !== 'tool') flushToolImages()
+    if (m.role === 'compaction') {
+      if (m.status === 'done') out.push({ role: 'user', content: compactionNote(m.content) })
+    } else if (m.role === 'user') {
+      out.push({ role: 'user', content: m.images?.length ? withImages(m.content, m.images) : m.content })
+    } else if (m.role === 'notice') {
+      out.push({ role: 'user', content: `[OctoCoder notice] ${m.content}` })
+    } else if (m.role === 'assistant') {
+      if (m.status === 'streaming') continue // the message being generated right now
+      const hasCalls = !!m.tool_calls?.length
+      if (!m.content && !hasCalls) continue // empty, failed or stopped before any output
+      out.push({
+        role: 'assistant',
+        content: m.content,
+        ...(hasCalls ? { tool_calls: m.tool_calls!.map(({ id, type, function: f }) => ({ id, type, function: f })) } : {})
+      })
+    } else {
+      const attached = m.images?.length && !sendImages ? '\n[The image this tool returned is not shown: the model server cannot read images.]' : m.images?.length ? `\n[${m.images.length === 1 ? 'The image is' : `The ${m.images.length} images are`} attached in the next message.]` : ''
+      const content = toolChars > 0 ? truncate(m.content, toolChars) : m.content
+      out.push({ role: 'tool', tool_call_id: m.tool_call_id, content: (content || '(no output)') + attached })
+      if (m.images?.length) toolImages.push({ tool: m.name, refs: m.images })
+    }
+  }
+  flushToolImages()
+  return out
+}
+
+/** Pictures in a request body, to tell whether a failure may be caused by them. */
+function countImages(messages: unknown): number {
+  let n = 0
+  for (const m of (Array.isArray(messages) ? messages : []) as Array<{ content?: unknown }>) {
+    if (Array.isArray(m.content)) n += m.content.filter((p) => (p as { type?: string })?.type === 'image_url').length
+  }
+  return n
+}
+
+/** Estimated prompt size of a request. Pictures count a fixed amount instead of their base64 length. */
+function estimateRequestTokens(body: Record<string, unknown>): number {
+  const json = JSON.stringify(body.messages, (_k, v) => (typeof v === 'string' && v.startsWith('data:image/') ? '' : v))
+  return estimateTokens(json + JSON.stringify(body.tools ?? '')) + estimateTokens('x'.repeat(IMAGE_CHARS)) * countImages(body.messages)
+}
+
+/**
+ * Tells a Claude Code agent which agents it can hand tasks to. Claude Code loads MCP tools on demand, so
+ * without this the model may never look for them.
+ */
+function delegationNote(delegates: Tool[], agents: AgentDefinition[]): string {
+  if (!delegates.length) return ''
+  const lines = delegates.map((t) => {
+    const sub = agents.find((a) => a.id === t.agentId)
+    return `- ${OCTO_MCP_PREFIX}${t.name}: ${sub?.name ?? t.agentId}${sub?.description ? ` (${sub.description})` : ''}`
+  })
+  return (
+    '\n\nOther agents you can delegate tasks to. Each is a tool; call it with a complete, self-contained "task" (the agent works in its own chat and cannot see this conversation) and you get its final answer. Use these instead of any built-in sub-agent tool:\n' +
+    lines.join('\n')
+  )
+}
+
+/** Earlier turns as plain text, to seed a fresh Claude Code session. */
+function transcript(messages: Message[]): string {
+  return activeHistory(messages)
+    .map((m) => {
+      if (m.role === 'compaction') return m.status === 'done' ? `Summary of the earlier conversation:\n${m.content}` : ''
+      if (m.role === 'user') {
+        const pics = m.images?.length ? ` [${m.images.length} image${m.images.length === 1 ? '' : 's'} attached, no longer available]` : ''
+        return `User: ${m.content}${pics}`
+      }
+      if (m.role === 'assistant' && m.content.trim()) return `Assistant: ${m.content.trim()}`
+      return ''
+    })
+    .filter(Boolean)
+    .join('\n\n')
+}

@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#243372"/>
+      <stop offset="1" stop-color="#0b1130"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.45" r="0.5">
+      <stop offset="0" stop-color="#5b7cff" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#5b7cff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff8fab"/>
+      <stop offset="1" stop-color="#e2466f"/>
+    </linearGradient>
+    <linearGradient id="arm" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f2648a"/>
+      <stop offset="1" stop-color="#d23a64"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <!-- macOS-style rounded tile -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#glow)"/>
+
+  <!-- bubbles -->
+  <g fill="#ffffff" fill-opacity="0.16">
+    <circle cx="232" cy="250" r="22"/>
+    <circle cx="276" cy="196" r="12"/>
+    <circle cx="800" cy="300" r="16"/>
+    <circle cx="770" cy="232" r="9"/>
+  </g>
+
+  <!-- code brackets held by the octopus -->
+  <g fill="none" stroke="#9fb4ff" stroke-width="30" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.9">
+    <path d="M 196 470 L 150 520 L 196 570"/>
+    <path d="M 828 470 L 874 520 L 828 570"/>
+  </g>
+
+  <g filter="url(#shadow)">
+    <!-- tentacles -->
+    <g fill="none" stroke="url(#arm)" stroke-width="64" stroke-linecap="round">
+      <path d="M 350 560 C 290 630 215 640 220 725 C 224 790 290 805 305 760"/>
+      <path d="M 418 600 C 390 690 340 735 365 805 C 385 855 440 845 438 805"/>
+      <path d="M 485 618 C 480 705 462 775 497 845"/>
+      <path d="M 539 618 C 544 705 562 775 527 845"/>
+      <path d="M 606 600 C 634 690 684 735 659 805 C 639 855 584 845 586 805"/>
+      <path d="M 674 560 C 734 630 809 640 804 725 C 800 790 734 805 719 760"/>
+    </g>
+    <!-- suckers -->
+    <g fill="#ffd1dc" fill-opacity="0.7">
+      <circle cx="245" cy="700" r="9"/>
+      <circle cx="262" cy="750" r="8"/>
+      <circle cx="779" cy="700" r="9"/>
+      <circle cx="762" cy="750" r="8"/>
+      <circle cx="378" cy="770" r="8"/>
+      <circle cx="646" cy="770" r="8"/>
+    </g>
+
+    <!-- head and body -->
+    <ellipse cx="512" cy="560" rx="185" ry="88" fill="#e44f77"/>
+    <ellipse cx="512" cy="430" rx="232" ry="215" fill="url(#body)"/>
+  </g>
+
+  <!-- head highlight -->
+  <ellipse cx="420" cy="312" rx="78" ry="40" fill="#ffffff" fill-opacity="0.28" transform="rotate(-24 420 312)"/>
+
+  <!-- eyes -->
+  <ellipse cx="432" cy="445" rx="54" ry="62" fill="#ffffff"/>
+  <ellipse cx="592" cy="445" rx="54" ry="62" fill="#ffffff"/>
+  <circle cx="440" cy="458" r="31" fill="#141a3d"/>
+  <circle cx="600" cy="458" r="31" fill="#141a3d"/>
+  <circle cx="452" cy="444" r="11" fill="#ffffff"/>
+  <circle cx="612" cy="444" r="11" fill="#ffffff"/>
+
+  <!-- cheeks and smile -->
+  <ellipse cx="370" cy="525" rx="32" ry="17" fill="#ff5c86" fill-opacity="0.55"/>
+  <ellipse cx="654" cy="525" rx="32" ry="17" fill="#ff5c86" fill-opacity="0.55"/>
+  <path d="M 478 528 Q 512 560 546 528" fill="none" stroke="#141a3d" stroke-width="13" stroke-linecap="round"/>
+</svg>

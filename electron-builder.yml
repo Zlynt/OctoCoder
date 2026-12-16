@@ -1,0 +1,43 @@
+# Packaging config for electron-builder. Build with: npm run dist:mac
+appId: com.octocoder.app
+productName: OctoCoder
+copyright: Copyright © 2026 OctoCoder
+
+directories:
+  output: dist
+  buildResources: build # icon.icns / icon.png live here
+
+# Only the compiled app, its runtime resources and package.json; production
+# dependencies (MCP client, esbuild, yaml) are added automatically.
+files:
+  - out/**
+  - resources/**
+  - package.json
+
+# esbuild compiles user tools at runtime with a native binary, which cannot run
+# from inside app.asar. Unpack it; the main process points esbuild at it.
+asarUnpack:
+  - node_modules/esbuild/**
+  - node_modules/@esbuild/**
+
+mac:
+  category: public.app-category.developer-tools
+  artifactName: ${productName}-${version}-${arch}-mac.${ext} # zip; the dmg sets its own below
+  icon: build/icon.icns
+  # "-" = ad-hoc signature: runs on this Mac without an Apple Developer account. To share the
+  # app with others, set your "Developer ID Application" identity and notarize instead.
+  identity: '-'
+  # Hardened runtime is only needed for notarization; with an ad-hoc signature it can block launch.
+  hardenedRuntime: false
+  target:
+    - target: dmg
+    - target: zip
+  # Shown the first time the app uses these (tools may read your folders).
+  extendInfo:
+    NSDocumentsFolderUsageDescription: OctoCoder tools can read and write files in your folders when you allow them.
+    NSDesktopFolderUsageDescription: OctoCoder tools can read and write files in your folders when you allow them.
+    NSDownloadsFolderUsageDescription: OctoCoder tools can read and write files in your folders when you allow them.
+
+dmg:
+  title: OctoCoder
+  artifactName: ${productName}-${version}-${arch}.${ext}
