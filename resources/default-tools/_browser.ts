@@ -82,6 +82,8 @@ interface BrowserState {
    * page), so nothing we add can stop the check from working for the person completing it.
    */
   handsOff?: boolean
+  /** The page's network traffic, recorded as Chrome DevTools does (see the Network log section). */
+  net?: NetLog
 }
 
 // Kept on globalThis so reloading the tools folder reuses the same window instead of opening another.
@@ -421,7 +423,12 @@ async function currentChallenge(page: WebContents, signal: AbortSignal): Promise
  * for the agent about what happened ('' when there was no check).
  */
 export async function passChallenge(page: WebContents, signal: AbortSignal): Promise<string> {
-  const found = await currentChallenge(page, signal)
+  let found = await currentChallenge(page, signal)
+  // Still loading (a check page often reloads itself): look again for a few seconds before deciding.
+  for (let i = 0; found === 'unknown' && i < 10 && !signal.aborted; i++) {
+    await sleep(400, signal)
+    found = await currentChallenge(page, signal)
+  }
   if (!found || found === 'unknown') return ''
   const first: Challenge = found
   const host = (() => {
@@ -626,6 +633,7 @@ export function browser(): Browser {
   chrome.setWindowOpenHandler(() => ({ action: 'deny' }))
   void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(CHROME_HTML)}`)
 
+  recordNetwork(page)
   page.setAudioMuted(true)
   // Pop-ups and target=_blank links open in this window instead.
   page.setWindowOpenHandler(({ url }) => {
@@ -770,6 +778,8 @@ export async function settle(wc: WebContents, signal: AbortSignal, first = 300):
 
 /** Loads a URL. A page that keeps loading past the timeout is read as it is. */
 export async function navigate(page: WebContents, url: string, signal: AbortSignal): Promise<void> {
+  // A new window's first page: start loading only once the network log records, or its first requests are missed.
+  if (state.net?.page === page) await Promise.race([state.net.ready, sleep(2000, signal)]).catch(() => {})
   try {
     await withTimeout(page.loadURL(url), LOAD_TIMEOUT_MS, signal, 'Loading the page')
   } catch (err) {
@@ -1739,4 +1749,223 @@ export function scrollPage(direction: string, ref: number | null): string {
   return box.scrollTop !== start
     ? `Scrolled the box <${box.localName}> to ${Math.round(box.scrollTop)} of ${box.scrollHeight - box.clientHeight} px`
     : 'Already at the end'
+}
+
+// ---------------------------------------------------------------------------
+// Network log: what the page loads, recorded with the Chrome DevTools Protocol (the Network panel's source).
+// Only the Network domain is used: it watches requests from outside and runs nothing in the page.
+
+/** Requests kept in the log (the oldest are dropped). */
+const NET_MAX_ENTRIES = 1500
+
+export interface NetEntry {
+  /** Number shown to the model (browser_network id). */
+  id: number
+  /** CDP request id: shared by the hops of a redirect, so only the last hop has a body. */
+  requestId: string
+  /** Which page the request belongs to: counts up at each navigation of the main frame. */
+  page: number
+  url: string
+  method: string
+  /** CDP resource type: Document, Script, XHR, Fetch, Image, … */
+  type: string
+  /** Wall-clock start, in ms. */
+  started: number
+  /** CDP timestamps (seconds), for the duration. */
+  t0: number
+  t1?: number
+  status?: number
+  statusText?: string
+  mime?: string
+  protocol?: string
+  remote?: string
+  fromCache?: boolean
+  bytes?: number
+  failed?: string
+  /** Redirected to another address (this hop has no body). */
+  redirected?: boolean
+  requestHeaders: Record<string, string>
+  responseHeaders?: Record<string, string>
+  postData?: string
+  hasPostData?: boolean
+  initiator?: string
+}
+
+interface NetLog {
+  page: WebContents
+  /** Settles once recording has started. */
+  ready: Promise<unknown>
+  entries: NetEntry[]
+  byRequest: Map<string, NetEntry>
+  next: number
+  pageNo: number
+  mainFrame?: string
+}
+
+/** Starts recording the page's network traffic (once per page; again after DevTools or a crash detached it). */
+export function recordNetwork(page: WebContents): void {
+  if (page.isDestroyed()) return
+  if (state.net?.page === page && page.debugger.isAttached()) return
+  const log: NetLog =
+    state.net?.page === page
+      ? state.net
+      : { page, ready: Promise.resolve(), entries: [], byRequest: new Map(), next: 1, pageNo: 1 }
+  state.net = log
+  const dbg = page.debugger
+  try {
+    if (!dbg.isAttached()) dbg.attach('1.3')
+  } catch {
+    return // someone else is debugging the page (e.g. DevTools is open): no log until it lets go
+  }
+  log.ready = dbg
+    .sendCommand('Network.enable', { maxTotalBufferSize: 50_000_000, maxResourceBufferSize: 10_000_000 })
+    .catch(() => {})
+  void dbg
+    .sendCommand('Page.getFrameTree')
+    .then((r: { frameTree?: { frame?: { id?: string } } }) => (log.mainFrame = r.frameTree?.frame?.id))
+    .catch(() => {})
+  if ((dbg as unknown as { __octoNet?: boolean }).__octoNet) return
+  ;(dbg as unknown as { __octoNet?: boolean }).__octoNet = true
+
+  const add = (entry: NetEntry) => {
+    log.entries.push(entry)
+    log.byRequest.set(entry.requestId, entry)
+    if (log.entries.length > NET_MAX_ENTRIES) {
+      const old = log.entries.splice(0, log.entries.length - NET_MAX_ENTRIES)
+      for (const e of old) if (log.byRequest.get(e.requestId) === e) log.byRequest.delete(e.requestId)
+    }
+  }
+  const finishResponse = (e: NetEntry, r: CdpResponse) => {
+    e.status = r.status
+    e.statusText = r.statusText
+    e.mime = r.mimeType
+    e.protocol = r.protocol
+    e.remote = r.remoteIPAddress ? `${r.remoteIPAddress}:${r.remotePort ?? ''}` : undefined
+    e.fromCache = !!(r.fromDiskCache || r.fromServiceWorker || r.fromPrefetchCache)
+    e.responseHeaders = flatHeaders(r.headers)
+  }
+
+  dbg.on('message', (_event, method, params: any) => {
+    if (log !== state.net) return
+    switch (method) {
+      case 'Network.requestWillBeSent': {
+        const prev = log.byRequest.get(params.requestId)
+        if (prev && params.redirectResponse) {
+          finishResponse(prev, params.redirectResponse)
+          prev.redirected = true
+          prev.t1 = params.timestamp
+        }
+        if (params.type === 'Document' && (!log.mainFrame || params.frameId === log.mainFrame) && !prev) log.pageNo++
+        const init = params.initiator
+        add({
+          id: log.next++,
+          requestId: params.requestId,
+          page: log.pageNo,
+          url: params.request?.url ?? '',
+          method: params.request?.method ?? 'GET',
+          type: params.type ?? 'Other',
+          started: Math.round((params.wallTime ?? Date.now() / 1000) * 1000),
+          t0: params.timestamp,
+          requestHeaders: flatHeaders(params.request?.headers),
+          postData: params.request?.postData,
+          hasPostData: !!params.request?.hasPostData,
+          initiator: init?.url ?? init?.stack?.callFrames?.[0]?.url ?? (init?.type && init.type !== 'other' ? init.type : undefined)
+        })
+        break
+      }
+      case 'Network.responseReceived': {
+        const e = log.byRequest.get(params.requestId)
+        if (e) {
+          finishResponse(e, params.response)
+          if (params.type) e.type = params.type
+        }
+        break
+      }
+      case 'Network.loadingFinished': {
+        const e = log.byRequest.get(params.requestId)
+        if (e) {
+          e.t1 = params.timestamp
+          e.bytes = params.encodedDataLength
+        }
+        break
+      }
+      case 'Network.loadingFailed': {
+        const e = log.byRequest.get(params.requestId)
+        if (e) {
+          e.t1 = params.timestamp
+          e.failed = params.canceled ? 'cancelled' : params.blockedReason ? `blocked (${params.blockedReason})` : params.errorText || 'failed'
+        }
+        break
+      }
+    }
+  })
+  // The listener stays on the debugger object, so a later attach (after DevTools let go) reuses it.
+}
+
+interface CdpResponse {
+  status: number
+  statusText?: string
+  mimeType?: string
+  protocol?: string
+  remoteIPAddress?: string
+  remotePort?: number
+  fromDiskCache?: boolean
+  fromServiceWorker?: boolean
+  fromPrefetchCache?: boolean
+  headers?: Record<string, unknown>
+}
+
+function flatHeaders(headers: Record<string, unknown> | undefined): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(headers ?? {})) out[k] = String(v)
+  return out
+}
+
+/** The network log of the open page (recording it from now on if it was not yet), or undefined if no page is open. */
+export function networkLog(): NetLog | undefined {
+  const page = state.page
+  if (!page || page.isDestroyed()) return undefined
+  recordNetwork(page)
+  return state.net?.page === page ? state.net : undefined
+}
+
+/** Empties the log. */
+export function clearNetworkLog(): void {
+  if (!state.net) return
+  state.net.entries = []
+  state.net.byRequest.clear()
+}
+
+/** The response body of a request, if the browser still has it. */
+export async function responseBody(entry: NetEntry): Promise<{ body: string; base64: boolean } | string> {
+  const log = state.net
+  if (!log || log.page.isDestroyed()) return 'The page is gone.'
+  if (entry.redirected) return 'No body: the server redirected this request.'
+  if (entry.failed) return `No body: the request ${entry.failed}.`
+  if (entry.t1 === undefined) return 'No body yet: the response is still loading.'
+  if (log.byRequest.get(entry.requestId) !== entry) return 'No body: the browser no longer has it.'
+  try {
+    const r = (await log.page.debugger.sendCommand('Network.getResponseBody', { requestId: entry.requestId })) as {
+      body: string
+      base64Encoded: boolean
+    }
+    return { body: r.body, base64: r.base64Encoded }
+  } catch (e) {
+    return `No body: ${(e as Error).message.replace(/^.*?:\s*/, '') || 'the browser no longer has it'}.`
+  }
+}
+
+/** The request body (sent data) when the log only noted that there was one. */
+export async function requestBody(entry: NetEntry): Promise<string | undefined> {
+  if (entry.postData !== undefined || !entry.hasPostData) return entry.postData
+  const log = state.net
+  if (!log || log.page.isDestroyed()) return undefined
+  try {
+    const r = (await log.page.debugger.sendCommand('Network.getRequestPostData', { requestId: entry.requestId })) as {
+      postData: string
+    }
+    return r.postData
+  } catch {
+    return undefined
+  }
 }
