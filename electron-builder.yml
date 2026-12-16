@@ -67,7 +67,7 @@ linux:
   icon: build/icon.png
   executableName: octocoder
   category: Development
-  synopsis: Desktop chatbot with tool use for local models
+  synopsis: Desktop app where AI agents work together
   maintainer: Ivan Teixeira <contact@ivanft.com>
   files:
     - '!node_modules/@esbuild/{darwin,win32}-*/**'

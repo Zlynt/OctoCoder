@@ -2,7 +2,7 @@
   "name": "octocoder",
   "productName": "OctoCoder",
   "version": "2026.12.15.3",
-  "description": "Desktop chatbot with tool use for a local OpenAI-compatible model",
+  "description": "Desktop app where AI agents work together, on a local OpenAI-compatible model",
   "author": {
     "name": "Ivan Teixeira",
     "email": "contact@ivanft.com"
