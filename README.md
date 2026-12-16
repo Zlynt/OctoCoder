@@ -114,6 +114,23 @@ workflow run's **Artifacts**. You can also start a build by hand from the Action
 in `package.json` (for example `2026.12.15.3`), with all the packages attached. If that version is
 already released, nothing is published, so bump `version` in `package.json` to make a new release.
 
+**Automatic updates:** the app checks these GitHub releases (the repository in `homepage` in
+`package.json`) 15 seconds after start and then every 6 hours. It downloads a newer version in the
+background, checks its SHA-256 against the release, and installs it when the app quits or when
+you click **Restart to update** in the sidebar. You can turn this off, or check by hand, under
+Settings → General. How it installs depends on how the app was installed:
+
+| Installed from | Update |
+| --- | --- |
+| macOS `.dmg` / `.zip` (app in a folder you can write to) | the `.app` is swapped for the one in the new `-mac.zip` after the app quits |
+| Windows installer (`-setup.exe`) | the new installer runs silently over the old copy |
+| Linux `.AppImage` | the `.AppImage` file is replaced |
+| Linux `.deb` | `pkexec dpkg -i` installs the new package (asks for your password) |
+| Windows `.zip`, an app run from the disk image, a dev build | no install: the release page opens instead |
+
+On macOS, because the app is signed ad hoc, the system may ask again for access to your folders
+after an update. Release versions are compared number by number (`2026.12.16.1` > `2026.12.9.3`).
+
 ### App name and icon
 
 - **Icon:** the source is `build/icon.svg`. After editing it, run `npm run icons` to regenerate
@@ -532,7 +549,7 @@ server.
 
 ```
 src/main/       Electron main process: chat engine (agent loop, delegation), LLM client, agents, automations,
-                tool loader, MCP client and config, AGENTS.md reader, storage
+                tool loader, MCP client and config, AGENTS.md reader, storage, updater
 resources/default-tools/    tool files copied into a new tools folder
 resources/default-agents/   agent files copied into a new agents folder
 src/preload/    contextBridge API exposed as window.octo

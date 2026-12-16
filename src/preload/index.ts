@@ -60,6 +60,11 @@ const api: OctoApi = {
   onAutomationsState: (listener) => subscribe('automations:state', listener),
   onOpenChat: (listener) => subscribe('chat:open', listener),
   onChatsReload: (listener) => subscribe('chats:reload', () => listener()),
+  getUpdateState: () => ipcRenderer.invoke('update:state'),
+  checkForUpdates: () => ipcRenderer.invoke('update:check'),
+  downloadUpdate: () => ipcRenderer.invoke('update:download'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  onUpdateState: (listener) => subscribe('update:state', listener),
   onEvent: (listener) => {
     const handler = (_e: IpcRendererEvent, event: ChatEvent) => listener(event)
     ipcRenderer.on('chat:event', handler)

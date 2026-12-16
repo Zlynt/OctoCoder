@@ -17,6 +17,7 @@ import {
 import type { AgentDefinition, ChatMeta } from '@shared/types'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { UpdateButton } from '@/components/Updates'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -143,6 +144,7 @@ export function Sidebar(props: Props) {
       </nav>
 
       <div className="border-t p-2">
+        <UpdateButton />
         <Button variant="ghost" className="w-full justify-start gap-2" onClick={onOpenSettings}>
           <Settings /> {t('Settings')}
         </Button>
