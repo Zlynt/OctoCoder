@@ -1,0 +1,121 @@
+# Builds OctoCoder for macOS, Windows and Linux on every push and pull request; the packages are
+# kept as artifacts of the workflow run (Actions → the run → Artifacts).
+#
+# On a push to main, it also publishes a GitHub release named and tagged with the "version" in
+# package.json (e.g. 2026.12.15.3), with the packages attached. If a release for that version
+# already exists, nothing is published: bump the version in package.json to release again.
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same branch cancels the build still running for the older one, except on
+# main, where every build runs to the end so no release is cut off halfway.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+
+  package:
+    needs: typecheck
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos
+            os: macos-latest # Apple Silicon (arm64)
+            script: dist:mac
+            files: |
+              dist/*.dmg
+              dist/*-mac.zip
+          - name: windows
+            os: windows-latest
+            script: dist:win
+            files: |
+              dist/*-setup.exe
+              dist/*-win.zip
+          - name: linux
+            os: ubuntu-latest
+            script: dist:linux
+            files: |
+              dist/*.deb
+              dist/*.AppImage
+    name: package (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # --publish never: electron-builder would otherwise try to upload a release when it sees a tag.
+      - run: npm run ${{ matrix.script }} -- --publish never
+        env:
+          # The macOS build is signed ad hoc (identity '-' in electron-builder.yml); never look for a
+          # certificate in the runner's keychain.
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # electron-builder writes 2026.12.15.3 as 2026.12.1-5.3 in file names; put the real version back.
+      - run: node scripts/name-artifacts.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OctoCoder-${{ matrix.name }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+          compression-level: 0 # the packages are already compressed
+
+  release:
+    needs: package
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the tag and the release
+    steps:
+      - uses: actions/checkout@v5
+      - name: Read the version from package.json
+        id: version
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Check whether this version is already released
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if gh release view "$VERSION" > /dev/null 2>&1; then
+            echo "Release $VERSION already exists; bump \"version\" in package.json to publish a new one." >> "$GITHUB_STEP_SUMMARY"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        if: steps.existing.outputs.exists == 'false'
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Publish release ${{ steps.version.outputs.version }}
+        if: steps.existing.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "$VERSION" packages/* \
+            --target "$GITHUB_SHA" \
+            --title "OctoCoder $VERSION" \
+            --generate-notes
+          echo "Published release $VERSION." >> "$GITHUB_STEP_SUMMARY"
