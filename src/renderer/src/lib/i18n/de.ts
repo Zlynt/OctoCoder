@@ -383,5 +383,17 @@ export const de: Dictionary = {
   "Reading the conversation… {percent}": "Unterhaltung wird gelesen… {percent}",
   "about {time} left": "noch etwa {time}",
   "{done} of {total} tokens": "{done} von {total} Tokens",
-  "{n} from cache": "{n} aus dem Cache"
+  "{n} from cache": "{n} aus dem Cache",
+  "Restart to update to {version}": "Neu starten, um auf {version} zu aktualisieren",
+  "Installing the update…": "Update wird installiert…",
+  "Downloading {version}… {percent}": "{version} wird geladen… {percent}",
+  "Download version {version}": "Version {version} herunterladen",
+  "Version {version} is available": "Version {version} ist verfügbar",
+  "Checking for updates…": "Suche nach Updates…",
+  "Up to date (checked {time})": "Aktuell (geprüft {time})",
+  "Version {version} is downloaded and installs when OctoCoder quits.": "Version {version} ist geladen und wird beim Beenden von OctoCoder installiert.",
+  "Update automatically": "Automatisch aktualisieren",
+  "Checks GitHub for new versions every few hours and downloads them in the background.": "Sucht alle paar Stunden auf GitHub nach neuen Versionen und lädt sie im Hintergrund herunter.",
+  "Version {version}": "Version {version}",
+  "Check now": "Jetzt prüfen"
 }

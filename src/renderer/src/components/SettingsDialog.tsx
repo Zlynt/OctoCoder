@@ -3,6 +3,7 @@ import { AlertTriangle, FolderOpen, RefreshCw, RotateCcw } from 'lucide-react'
 import type { AgentDefinition, McpState, Settings, ToolInfo } from '@shared/types'
 import { McpPanel } from '@/components/McpPanel'
 import { BudgetFields } from '@/components/BudgetFields'
+import { UpdateSettings } from '@/components/Updates'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -254,6 +255,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
                   </div>
                   <Switch checked={draft.showReasoning} onCheckedChange={(v) => set('showReasoning', v)} />
                 </div>
+                <UpdateSettings automatic={draft.autoUpdate} onAutomaticChange={(v) => set('autoUpdate', v)} />
               </section>
 
             </TabsContent>

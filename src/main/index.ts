@@ -18,6 +18,7 @@ import { AgentStore } from './agentStore'
 import { AutomationManager } from './automations'
 import { loadShellPath } from './shellPath'
 import { showSplash } from './splash'
+import { Updater } from './updater'
 import type {
   AgentDefinition,
   ApprovalDecision,
@@ -67,7 +68,8 @@ const DEFAULT_SETTINGS: Settings = {
   memoryDir: path.join(octoDir, 'memory'),
   defaultAgentId: 'octocoder',
   webhookPort: 4777,
-  claudePath: ''
+  claudePath: '',
+  autoUpdate: true
 }
 
 let mainWindow: BrowserWindow | null = null
@@ -83,6 +85,7 @@ let automations: AutomationManager
 let memory: MemoryStore
 let checkpoints: CheckpointManager
 let images: ImageStore
+let updater: Updater
 
 const allTools = (): Tool[] => [...toolLoader.tools(), ...mcp.tools()]
 const resolveDir = (dir: string) => path.resolve(dir.replace(/^~(?=$|\/)/, os.homedir()))
@@ -252,6 +255,7 @@ function registerIpc(): void {
     if (patch.automationsDir && resolveDir(patch.automationsDir) !== resolveDir(before.automationsDir))
       automations.setDir(next.automationsDir)
     if (patch.webhookPort && patch.webhookPort !== before.webhookPort) automations.setWebhookPort(next.webhookPort)
+    if (patch.autoUpdate !== undefined && patch.autoUpdate !== before.autoUpdate) updater.setAutomatic(next.autoUpdate)
     if (patch.chatsDir && resolveDir(patch.chatsDir) !== resolveDir(before.chatsDir)) {
       engine.stopAll()
       store.setDir(resolveDir(next.chatsDir))
@@ -343,6 +347,15 @@ function registerIpc(): void {
   ipcMain.handle('automations:delete', (_e, id: string) => automations.delete(id))
   ipcMain.handle('automations:run', async (_e, id: string) => {
     await automations.run(id, undefined, 'manual')
+  })
+
+  ipcMain.handle('update:state', () => updater.snapshot())
+  ipcMain.handle('update:check', () => updater.check())
+  ipcMain.handle('update:download', () => updater.download())
+  ipcMain.handle('update:install', async () => {
+    const state = updater.snapshot()
+    if (state.status === 'ready') return updater.install()
+    if (state.latest) await shell.openExternal(state.latest.url)
   })
 
   ipcMain.handle('shell:open-path', async (_e, target: string) => {
@@ -469,6 +482,9 @@ app.whenReady().then(() => {
     (state) => send('automations:state', state)
   )
 
+  updater = new Updater((state) => send('update:state', state))
+  updater.setAutomatic(settings.get().autoUpdate)
+
   registerIpc()
   createWindow(true)
 
@@ -502,6 +518,9 @@ app.on('before-quit', (event) => {
   event.preventDefault()
   void Promise.race([mcp.closeAll(), new Promise((r) => setTimeout(r, 3000))]).finally(() => app.quit())
 })
+
+// A downloaded update is put in place as the app exits (and the app restarts if "Restart" was chosen).
+app.on('will-quit', () => updater?.applyOnQuit())
 
 app.on('window-all-closed', () => {
   // On macOS the app (and its automations) keeps running without windows.

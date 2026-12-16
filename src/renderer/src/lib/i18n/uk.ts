@@ -383,5 +383,17 @@ export const uk: Dictionary = {
   "Reading the conversation… {percent}": "Читаю розмову… {percent}",
   "about {time} left": "залишилося близько {time}",
   "{done} of {total} tokens": "{done} з {total} токенів",
-  "{n} from cache": "{n} з кешу"
+  "{n} from cache": "{n} з кешу",
+  "Restart to update to {version}": "Перезапустити для оновлення до {version}",
+  "Installing the update…": "Встановлення оновлення…",
+  "Downloading {version}… {percent}": "Завантаження {version}… {percent}",
+  "Download version {version}": "Завантажити версію {version}",
+  "Version {version} is available": "Доступна версія {version}",
+  "Checking for updates…": "Пошук оновлень…",
+  "Up to date (checked {time})": "Оновлено (перевірено {time})",
+  "Version {version} is downloaded and installs when OctoCoder quits.": "Версію {version} завантажено; її буде встановлено, коли OctoCoder закриється.",
+  "Update automatically": "Оновлювати автоматично",
+  "Checks GitHub for new versions every few hours and downloads them in the background.": "Кожні кілька годин перевіряє нові версії на GitHub і завантажує їх у фоновому режимі.",
+  "Version {version}": "Версія {version}",
+  "Check now": "Перевірити зараз"
 }

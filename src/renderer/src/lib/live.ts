@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { AgentsState, AutomationsState } from '@shared/types'
+import type { AgentsState, AutomationsState, UpdateState } from '@shared/types'
 import { localeTag } from '@/lib/i18n'
 
 /** Agents from the agents folder, kept in sync with the files. */
@@ -40,4 +40,15 @@ export function formatRelative(ms?: number): string {
   const unit = abs < 3_600_000 ? ['minute', 60_000] : abs < 86_400_000 ? ['hour', 3_600_000] : ['day', 86_400_000]
   const value = Math.round(diff / (unit[1] as number))
   return new Intl.RelativeTimeFormat(localeTag(), { numeric: 'auto' }).format(value, unit[0] as Intl.RelativeTimeFormatUnit)
+}
+
+/** Update checks and downloads (see src/main/updater.ts). */
+export function useUpdateState(): UpdateState | null {
+  const [state, setState] = useState<UpdateState | null>(null)
+  useEffect(() => {
+    const off = window.octo.onUpdateState(setState)
+    void window.octo.getUpdateState().then(setState)
+    return off
+  }, [])
+  return state
 }

@@ -249,6 +249,25 @@ export interface Settings {
   webhookPort: number
   /** Path to the Claude Code CLI; "claude" (from PATH) when empty. */
   claudePath: string
+  /** Check for new versions every few hours and download them; they install when the app quits or restarts. */
+  autoUpdate: boolean
+}
+
+export type UpdateStatus = 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'ready' | 'installing' | 'error'
+
+export interface UpdateState {
+  /** The running version, as in package.json. */
+  currentVersion: string
+  status: UpdateStatus
+  /** Whether this copy can install the update itself; if not, the release page is offered. */
+  canInstall: boolean
+  /** The newer release, when there is one. */
+  latest?: { version: string; url: string; notes: string; publishedAt?: string }
+  /** Download progress, 0 to 1. */
+  progress?: number
+  error?: string
+  /** When the last check finished (ms). */
+  checkedAt?: number
 }
 
 /** Limits for one reply. 0 = unlimited. When one is reached the model is asked to wrap up. */
@@ -601,5 +620,11 @@ export interface OctoApi {
   /** Fired when the chat list must be re-read (chat folder changed, agent renamed). */
   onChatsReload(listener: () => void): () => void
   pickDirectory(defaultPath?: string): Promise<string | null>
+  getUpdateState(): Promise<UpdateState>
+  checkForUpdates(): Promise<void>
+  downloadUpdate(): Promise<void>
+  /** Restarts into the downloaded update, or opens the release page when this copy cannot install it. */
+  installUpdate(): Promise<void>
+  onUpdateState(listener: (state: UpdateState) => void): () => void
   onEvent(listener: (event: ChatEvent) => void): () => void
 }
