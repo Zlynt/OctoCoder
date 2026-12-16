@@ -67,6 +67,12 @@ export function compareVersions(a: string, b: string): number {
   return 0
 }
 
+/** The version in package.json. Not app.getVersion(): on macOS that is the rewritten one from Info.plist. */
+export const appVersion = (): string => readPackage().version ?? app.getVersion()
+
+/** The project's web page (package.json "homepage"). */
+export const appHomepage = (): string | undefined => readPackage().homepage
+
 function readPackage(): { version?: string; homepage?: string } {
   try {
     return JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8'))
@@ -154,8 +160,7 @@ export class Updater {
 
   constructor(private readonly onChange: (state: UpdateState) => void) {
     const pkg = readPackage()
-    // Not app.getVersion(): on macOS that is the rewritten version from Info.plist.
-    this.currentVersion = pkg.version ?? app.getVersion()
+    this.currentVersion = appVersion()
     this.repo = /github\.com\/([^/]+\/[^/#?]+)/.exec(pkg.homepage ?? '')?.[1]?.replace(/\.git$/, '')
     this.state = { currentVersion: this.currentVersion, status: 'idle', canInstall: this.method !== 'manual' }
     // Leftovers from an earlier update (on Windows the installer may still be finishing).
@@ -184,9 +189,9 @@ export class Updater {
     tick(FIRST_CHECK_MS)
   }
 
-  /** Looks for a newer release; in automatic mode a found update is downloaded too. */
+  /** Looks for a newer release; in automatic mode a found update then starts downloading (not awaited). */
   check(): Promise<void> {
-    return this.exclusive(async () => {
+    const checked = this.exclusive(async () => {
       this.update({ status: 'checking', error: undefined })
       try {
         const release = await this.latestRelease()
@@ -208,7 +213,10 @@ export class Updater {
         // A downloaded update stays installable when a later check fails.
         this.update({ status: this.prepared ? 'ready' : 'error', error: `Could not check for updates: ${(err as Error).message}` })
       }
-    }).then(() => (this.automatic && this.state.status === 'available' && this.asset ? this.download() : undefined))
+    })
+    return checked.then(() => {
+      if (this.automatic && this.state.status === 'available' && this.asset) void this.download()
+    })
   }
 
   /** Downloads the update found by check() and gets it ready to install. */
@@ -217,7 +225,8 @@ export class Updater {
       const release = this.release
       const asset = this.asset
       const version = this.state.latest?.version
-      if (!release || !asset || !version || this.state.status !== 'available') return
+      // 'error': trying again after a failed download.
+      if (!release || !asset || !version || (this.state.status !== 'available' && this.state.status !== 'error')) return
       this.update({ status: 'downloading', progress: 0, error: undefined })
       let file = ''
       this.prepared = undefined
