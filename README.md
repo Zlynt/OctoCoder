@@ -155,7 +155,7 @@ after an update. Release versions are compared number by number (`2026.12.16.1` 
   - **File:** new chat (⌘N), new chat with a chosen agent, import agents, and open any of the app's folders
     (workspace, chat history, agents, agent memory, automations, tools, MCP servers).
   - **Chat:** stop the reply (⌘.), regenerate the last reply, compact the conversation, archive or unarchive.
-  - **View:** chats, agents and automations (⌘1, ⌘2, ⌘3), *Show reasoning*, zoom, full screen, developer tools.
+  - **View:** chats, agents and automations (⌘1, ⌘2, ⌘3), *Show reasoning*, zoom, full screen.
   - **Tools:** tool and MCP server settings, reload tools, restore the default tools.
   - **Help:** the project on GitHub, release notes and issues. Updates and Settings (⌘,) are in the *OctoCoder*
     menu on macOS; on Windows and Linux, Settings (Ctrl+,) is under File and updates and About under Help.
