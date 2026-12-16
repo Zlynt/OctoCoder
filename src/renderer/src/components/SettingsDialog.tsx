@@ -21,7 +21,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cleanIpcError, parseMcpToolName, useToolsState } from '@/lib/mcp'
 import { LANGUAGES, useI18n, type LangChoice } from '@/lib/i18n'
 
-export type SettingsTab = 'general' | 'tools' | 'mcp'
+export type SettingsTab = 'general' | 'tools' | 'mcp' | 'updates'
 
 interface Props {
   open: boolean
@@ -93,6 +93,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
             <TabsTrigger value="general">{t('General')}</TabsTrigger>
             <TabsTrigger value="tools">{t('Tools')}</TabsTrigger>
             <TabsTrigger value="mcp">{t('MCP servers')}</TabsTrigger>
+            <TabsTrigger value="updates">{t('Updates')}</TabsTrigger>
           </TabsList>
 
           <div className="-mx-1 mt-2 min-h-0 flex-1 overflow-y-auto px-1 pb-1">
@@ -255,7 +256,6 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
                   </div>
                   <Switch checked={draft.showReasoning} onCheckedChange={(v) => set('showReasoning', v)} />
                 </div>
-                <UpdateSettings automatic={draft.autoUpdate} onAutomaticChange={(v) => set('autoUpdate', v)} />
               </section>
 
             </TabsContent>
@@ -341,6 +341,10 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
                   })}
                 </div>
               ))}
+            </TabsContent>
+
+            <TabsContent value="updates">
+              <UpdateSettings automatic={draft.autoUpdate} onAutomaticChange={(v) => set('autoUpdate', v)} />
             </TabsContent>
 
             <TabsContent value="mcp">

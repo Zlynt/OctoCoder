@@ -8,7 +8,7 @@
 export type MenuCommand =
   | { type: 'new-chat'; agentId?: string }
   | { type: 'view'; view: 'chat' | 'agents' | 'automations' }
-  | { type: 'settings'; tab: 'general' | 'tools' | 'mcp' }
+  | { type: 'settings'; tab: 'general' | 'tools' | 'mcp' | 'updates' }
   | { type: 'stop' }
   | { type: 'regenerate' }
   | { type: 'compact' }
@@ -47,6 +47,7 @@ export const MENU_LABELS = [
   'Restart to Update to {version}',
   'Download Update {version}',
   'Get Version {version}…',
+  'Update Settings…',
   'Settings…',
   'Services',
   'Hide {app}',

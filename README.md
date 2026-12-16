@@ -117,8 +117,10 @@ already released, nothing is published, so bump `version` in `package.json` to m
 **Automatic updates:** the app checks these GitHub releases (the repository in `homepage` in
 `package.json`) 15 seconds after start and then every 6 hours. It downloads a newer version in the
 background, checks its SHA-256 against the release, and installs it when the app quits or when
-you click **Restart to update** in the sidebar. You can turn this off, or check by hand, under
-Settings → General. How it installs depends on how the app was installed:
+you click **Restart to update** in the sidebar. The current version, a
+**Check for updates** button, the new version's release notes and the switch to turn automatic
+updates off are in Settings → **Updates**; the menu also shows the version and has **Check for
+Updates…** (the *OctoCoder* menu on macOS, *Help* on Windows and Linux). How it installs depends on how the app was installed:
 
 | Installed from | Update |
 | --- | --- |

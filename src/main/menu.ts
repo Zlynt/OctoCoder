@@ -82,7 +82,9 @@ export class AppMenu {
       label: APP,
       submenu: [
         { label: l('About {app}'), role: 'about' },
-        this.updateItem(),
+        this.versionItem(),
+        separator,
+        ...this.updateItems(),
         separator,
         { label: l('Settings…'), accelerator: 'Cmd+,', click: this.send({ type: 'settings', tab: 'general' }) },
         separator,
@@ -216,35 +218,46 @@ export class AppMenu {
               { label: l('Report an Issue'), click: () => void shell.openExternal(`${page}/issues`) }
             ]
           : []),
-        // Without an app menu, updates and About live here.
-        ...(isMac ? [] : [separator, this.updateItem(), { label: l('About {app}'), click: () => void this.about() }])
+        // Without an app menu, the version, updates and About live here.
+        ...(isMac
+          ? []
+          : [separator, this.versionItem(), ...this.updateItems(), separator, { label: l('About {app}'), click: () => void this.about() }])
       ]
     }
 
     return [...(isMac ? [appMenu] : []), file, edit, chat, view, tools, window, help]
   }
 
-  /** "Check for Updates…", or the next step of an update in progress. */
-  private updateItem(): MenuItemConstructorOptions {
+  /** The running version, for reading only. */
+  private versionItem(): MenuItemConstructorOptions {
+    return { label: this.l('Version {version}', { version: this.deps.version }), enabled: false }
+  }
+
+  /** "Check for Updates…" (always there), the next step of an update in progress, and the update settings. */
+  private updateItems(): MenuItemConstructorOptions[] {
     const l = this.l.bind(this)
     const update = this.deps.update()
     const version = update.latest?.version ?? ''
-    switch (update.status) {
-      case 'checking':
-        return { label: l('Checking for Updates…'), enabled: false }
-      case 'downloading':
-        return { label: l('Downloading Update…'), enabled: false }
-      case 'installing':
-        return { label: l('Installing Update…'), enabled: false }
-      case 'ready':
-        return { label: l('Restart to Update to {version}', { version }), click: () => void this.deps.installUpdate() }
-      case 'available':
-        return update.canInstall
+    const busy = update.status === 'checking' || update.status === 'downloading' || update.status === 'installing'
+    const items: MenuItemConstructorOptions[] = [
+      {
+        label: l(update.status === 'checking' ? 'Checking for Updates…' : 'Check for Updates…'),
+        enabled: !busy,
+        click: () => void this.checkForUpdates()
+      }
+    ]
+    if (update.status === 'downloading') items.push({ label: l('Downloading Update…'), enabled: false })
+    else if (update.status === 'installing') items.push({ label: l('Installing Update…'), enabled: false })
+    else if (update.status === 'ready')
+      items.push({ label: l('Restart to Update to {version}', { version }), click: () => void this.deps.installUpdate() })
+    else if ((update.status === 'available' || update.status === 'error') && update.latest)
+      items.push(
+        update.canInstall
           ? { label: l('Download Update {version}', { version }), click: () => void this.deps.downloadUpdate() }
           : { label: l('Get Version {version}…', { version }), click: () => void this.deps.installUpdate() }
-      default:
-        return { label: l('Check for Updates…'), click: () => void this.checkForUpdates() }
-    }
+      )
+    items.push({ label: l('Update Settings…'), click: this.send({ type: 'settings', tab: 'updates' }) })
+    return items
   }
 
   /** A check asked for from the menu always answers, even when there is nothing new. */
