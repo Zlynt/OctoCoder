@@ -461,5 +461,6 @@ export const uk: Dictionary = {
   "Update Settings…": "Налаштування оновлень…",
   "Updates": "Оновлення",
   "Check for updates": "Перевірити оновлення",
-  "What’s new in {version}": "Що нового у {version}"
+  "What’s new in {version}": "Що нового у {version}",
+  "AI agents that work together, on your own model.": "ШІ-агенти, що працюють разом на вашій власній моделі."
 }

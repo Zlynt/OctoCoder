@@ -6,6 +6,7 @@
 import { app, BrowserWindow, dialog, Menu, shell, type MenuItemConstructorOptions, type MessageBoxOptions } from 'electron'
 import type { AgentDefinition, Settings, UpdateState } from '@shared/types'
 import { EMPTY_MENU_CONTEXT, type MenuCommand, type MenuState } from '@shared/menu'
+import { refreshAbout, showAbout } from './about'
 
 const APP = 'OctoCoder'
 const isMac = process.platform === 'darwin'
@@ -26,6 +27,7 @@ export interface MenuDeps {
   restoreDefaultTools(): void
   version: string
   homepage?: string
+  author?: string
 }
 
 export class AppMenu {
@@ -42,6 +44,7 @@ export class AppMenu {
 
   /** Rebuilds only when the update item would change (not on every percent of a download). */
   onUpdateState(update: UpdateState): void {
+    refreshAbout()
     const key = `${update.status}|${update.latest?.version}|${update.canInstall}`
     if (key === this.updateKey) return
     this.updateKey = key
@@ -81,7 +84,7 @@ export class AppMenu {
     const appMenu: MenuItemConstructorOptions = {
       label: APP,
       submenu: [
-        { label: l('About {app}'), role: 'about' },
+        { label: l('About {app}'), click: () => this.about() },
         this.versionItem(),
         separator,
         ...this.updateItems(),
@@ -221,7 +224,7 @@ export class AppMenu {
         // Without an app menu, the version, updates and About live here.
         ...(isMac
           ? []
-          : [separator, this.versionItem(), ...this.updateItems(), separator, { label: l('About {app}'), click: () => void this.about() }])
+          : [separator, this.versionItem(), ...this.updateItems(), separator, { label: l('About {app}'), click: () => this.about() }])
       ]
     }
 
@@ -292,13 +295,19 @@ export class AppMenu {
     }
   }
 
-  /** About box for Windows and Linux (macOS uses its own About panel). */
-  private async about(): Promise<void> {
-    await this.message({
-      type: 'info',
-      message: APP,
-      detail: [`${this.l('Version {version}', { version: this.deps.version })}`, this.deps.homepage].filter(Boolean).join('\n'),
-      buttons: [this.l('OK')]
+  /** The About window (see about.ts), on every platform. */
+  private about(): void {
+    showAbout({
+      version: this.deps.version,
+      homepage: this.deps.homepage,
+      author: this.deps.author,
+      t: (text, vars) => this.l(text, vars),
+      update: () => this.deps.update(),
+      onAction: (action) => {
+        if (action === 'check') void this.checkForUpdates()
+        else if (action === 'download') void this.deps.downloadUpdate()
+        else void this.deps.installUpdate()
+      }
     })
   }
 

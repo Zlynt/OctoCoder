@@ -119,5 +119,8 @@ export const MENU_LABELS = [
   'Later',
   'OK',
   'Could not check for updates',
-  'Version {version}'
+  'Version {version}',
+  // About window
+  'AI agents that work together, on your own model.',
+  'Close'
 ] as const
