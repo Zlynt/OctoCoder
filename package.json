@@ -14,6 +14,7 @@
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "icons": "npx electron scripts/render-icon.cjs && node scripts/build-icns.cjs",
+    "readme-logo": "node scripts/build-readme-logo.cjs",
     "postinstall": "node scripts/brand-electron.cjs",
     "pack:mac": "npm run build && electron-builder --mac --dir",
     "dist:mac": "npm run build && electron-builder --mac"

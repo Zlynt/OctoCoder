@@ -1,8 +1,36 @@
-# OctoCoder
+<p align="center">
+  <img src="build/octopus-animated.svg" alt="OctoCoder logo: a swimming octopus" width="160" height="160">
+</p>
 
-A desktop chatbot (Electron + React + TypeScript + Tailwind + shadcn/ui) for a local
-OpenAI-compatible model server, with tools, MCP servers, multiple agents that can delegate
-to each other, and automations.
+<h1 align="center">OctoCoder</h1>
+
+<p align="center">
+  <strong>A desktop chatbot with tools, for your own local model.</strong><br>
+  Tools, MCP servers, agents that delegate to each other, and automations, all talking to an
+  OpenAI-compatible server you run yourself.
+</p>
+
+<p align="center">
+  <img alt="Electron" src="https://img.shields.io/badge/Electron-47848F?logo=electron&logoColor=white">
+  <img alt="React" src="https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB">
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white">
+  <img alt="Tailwind CSS" src="https://img.shields.io/badge/Tailwind_CSS-0B1120?logo=tailwindcss&logoColor=38BDF8">
+  <img alt="License: PNNCL" src="https://img.shields.io/badge/license-PNNCL_1.0-e2466f">
+</p>
+
+<p align="center">
+  <a href="#run">Run</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#agents">Agents</a> ·
+  <a href="#automations">Automations</a> ·
+  <a href="#tools">Tools</a> ·
+  <a href="#mcp-servers">MCP servers</a> ·
+  <a href="#license">License</a>
+</p>
+
+---
+
+Built with Electron, React, TypeScript, Tailwind and shadcn/ui.
 
 ## Run
 
@@ -462,3 +490,8 @@ src/preload/    contextBridge API exposed as window.octo
 src/shared/     types shared by the main process and the UI
 src/renderer/   React UI (shadcn components in src/renderer/src/components/ui)
 ```
+
+## License
+
+OctoCoder is © 2026 Ivan Teixeira and released under the Project Noncommercial Network Copyleft
+License (PNNCL) 1.0. See [LICENSE.md](LICENSE.md) for the terms.
