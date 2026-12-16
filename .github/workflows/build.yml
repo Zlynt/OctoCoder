@@ -8,6 +8,9 @@ name: Build
 
 on:
   push:
+    # Every branch, but not tags: the release job creates a tag for each version, and pushing that
+    # tag would otherwise build the same commit again.
+    branches: ['**']
   pull_request:
   workflow_dispatch:
 
