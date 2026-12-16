@@ -461,5 +461,6 @@ export const pt: Dictionary = {
   "Update Settings…": "Definições de atualização…",
   "Updates": "Atualizações",
   "Check for updates": "Procurar atualizações",
-  "What’s new in {version}": "Novidades da {version}"
+  "What’s new in {version}": "Novidades da {version}",
+  "AI agents that work together, on your own model.": "Agentes de IA que trabalham em conjunto, no seu próprio modelo."
 }

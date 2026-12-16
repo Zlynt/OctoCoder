@@ -73,7 +73,13 @@ export const appVersion = (): string => readPackage().version ?? app.getVersion(
 /** The project's web page (package.json "homepage"). */
 export const appHomepage = (): string | undefined => readPackage().homepage
 
-function readPackage(): { version?: string; homepage?: string } {
+/** The author's name (package.json "author"). */
+export const appAuthor = (): string | undefined => {
+  const author = readPackage().author
+  return typeof author === 'string' ? author.replace(/\s*[<(].*$/, '') : author?.name
+}
+
+function readPackage(): { version?: string; homepage?: string; author?: string | { name?: string } } {
   try {
     return JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8'))
   } catch {

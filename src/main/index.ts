@@ -18,7 +18,7 @@ import { AgentStore } from './agentStore'
 import { AutomationManager } from './automations'
 import { loadShellPath } from './shellPath'
 import { showSplash } from './splash'
-import { appHomepage, appVersion, Updater } from './updater'
+import { appAuthor, appHomepage, appVersion, Updater } from './updater'
 import { AppMenu } from './menu'
 import type { MenuCommand, MenuState } from '@shared/menu'
 import type {
@@ -211,7 +211,8 @@ function createMenu(): AppMenu {
     reloadTools: () => void toolLoader.reload(),
     restoreDefaultTools: () => void toolLoader.restoreDefaults(),
     version: appVersion(),
-    homepage: appHomepage()
+    homepage: appHomepage(),
+    author: appAuthor()
   })
 }
 
