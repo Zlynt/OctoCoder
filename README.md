@@ -103,6 +103,17 @@ All three platforms can be built from macOS, Windows or Linux. Each `dist:*` scr
 `node_modules/@esbuild` (`npm install` only fetches the one for your own computer). Each build ships
 only its own platform's binary. Building a `.dmg` needs macOS.
 
+### Continuous integration
+
+On GitHub, `.github/workflows/build.yml` runs on every push and pull request. It type-checks the
+code, then builds each platform on its own runner: macOS (Apple Silicon `.dmg` and `.zip`), Windows
+(x64 installer and `.zip`) and Linux (x64 `.deb` and `.AppImage`). Download the packages from the
+workflow run's **Artifacts**. You can also start a build by hand from the Actions tab.
+
+**Releases:** a push to `main` also publishes a GitHub release, tagged and titled with the `version`
+in `package.json` (for example `2026.12.15.3`), with all the packages attached. If that version is
+already released, nothing is published, so bump `version` in `package.json` to make a new release.
+
 ### App name and icon
 
 - **Icon:** the source is `build/icon.svg`. After editing it, run `npm run icons` to regenerate
