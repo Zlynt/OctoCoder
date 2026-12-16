@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, Archive, Bot, CornerUpLeft, Info, Plug, X, Zap } from 'lucide-react'
 import { CLAUDE_MODELS, type AgentDefinition, type AgentHarness, ApprovalDecision, type ImageUpload, McpState, QuestionAnswer, Settings } from '@shared/types'
 import { AgentsView } from '@/components/AgentsView'
@@ -13,6 +13,7 @@ import { useAgentsState, useAutomationsState } from '@/lib/live'
 import { cleanIpcError, useMcpState } from '@/lib/mcp'
 import { useChatStore } from '@/lib/store'
 import { activeHistory, tokenStats } from '@shared/tokens'
+import { MENU_LABELS, type MenuCommand } from '@shared/menu'
 import { cn } from '@/lib/utils'
 import { N_, useI18n } from '@/lib/i18n'
 
@@ -24,7 +25,7 @@ const SUGGESTIONS = [
 ]
 
 export default function App() {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const store = useChatStore()
   const [settings, setSettings] = useState<Settings | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -71,18 +72,6 @@ export default function App() {
     },
     [store.newChat]
   )
-
-  // ⌘N / Ctrl+N: new chat.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') {
-        e.preventDefault()
-        void newChat()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [newChat])
 
   const send = useCallback(
     async (text: string, images?: ImageUpload[]) => {
@@ -182,6 +171,46 @@ export default function App() {
     if (active) await store.setAgent(active.id, id)
     else await newChat(id)
   }
+
+  // The application menu (src/main/menu.ts) acts through these commands; ⌘N and the other
+  // shortcuts are its accelerators. A ref, so the listener always sees the current chat.
+  const onMenuCommand = useRef<(cmd: MenuCommand) => void>(() => {})
+  onMenuCommand.current = (cmd) => {
+    switch (cmd.type) {
+      case 'new-chat':
+        return void newChat(cmd.agentId)
+      case 'view':
+        return setView(cmd.view)
+      case 'settings':
+        return openSettings(cmd.tab)
+      case 'stop':
+        return void (store.activeId && window.octo.stop(store.activeId))
+      case 'regenerate':
+        setView('chat')
+        return regenerate()
+      case 'compact':
+        if (!compactable) return
+        setView('chat')
+        return void compact('')
+      case 'archive':
+        if (!active || active.parentId) return
+        return void store.archiveChat(active.id, !active.archived).catch((err) => setSendError(cleanIpcError(err)))
+      case 'toggle-reasoning':
+        return void (settings && updateSettings({ showReasoning: !settings.showReasoning }))
+    }
+  }
+  useEffect(() => window.octo.onMenuCommand((cmd) => onMenuCommand.current(cmd)), [])
+
+  // The menu gets its labels in the UI's language, and enables items for the open chat.
+  const menuChat = messages.length > 0
+  const menuArchivable = !!active && !active.parentId
+  const menuArchived = !!active?.archived
+  useEffect(() => {
+    window.octo.setMenuState({
+      labels: Object.fromEntries(MENU_LABELS.map((label) => [label, t(label)])),
+      context: { chat: menuChat, running: store.running, compactable, archivable: menuArchivable, archived: menuArchived }
+    })
+  }, [lang, menuChat, store.running, compactable, menuArchivable, menuArchived])
 
   return (
     <TooltipProvider delayDuration={400}>

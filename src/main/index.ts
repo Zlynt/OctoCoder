@@ -18,7 +18,9 @@ import { AgentStore } from './agentStore'
 import { AutomationManager } from './automations'
 import { loadShellPath } from './shellPath'
 import { showSplash } from './splash'
-import { Updater } from './updater'
+import { appHomepage, appVersion, Updater } from './updater'
+import { AppMenu } from './menu'
+import type { MenuCommand, MenuState } from '@shared/menu'
 import type {
   AgentDefinition,
   ApprovalDecision,
@@ -86,6 +88,7 @@ let memory: MemoryStore
 let checkpoints: CheckpointManager
 let images: ImageStore
 let updater: Updater
+let appMenu: AppMenu | undefined
 
 const allTools = (): Tool[] => [...toolLoader.tools(), ...mcp.tools()]
 const resolveDir = (dir: string) => path.resolve(dir.replace(/^~(?=$|\/)/, os.homedir()))
@@ -154,17 +157,62 @@ const emit = (event: ChatEvent) => send('chat:event', event)
 const mcpState = (): McpState => ({ ...mcpConfig.state(), status: mcp.status() })
 const emitMcpState = () => mcpConfig && send('mcp:state', mcpState())
 
-/** Brings the window to the front and opens a chat (used by notifications). */
-function openChat(chatId: string): void {
+/** Brings the window to the front (opening one if there is none), then sends it a message. */
+function showWindowAndSend(channel: string, payload: unknown): void {
   const win = mainWindow ?? createWindow()
   const go = () => {
     if (win.isMinimized()) win.restore()
     win.show()
     win.focus()
-    win.webContents.send('chat:open', chatId)
+    win.webContents.send(channel, payload)
   }
   if (win.webContents.isLoading()) win.webContents.once('did-finish-load', go)
   else go()
+}
+
+/** Opens a chat (used by notifications). */
+const openChat = (chatId: string) => showWindowAndSend('chat:open', chatId)
+
+/** Asks for agent files (.json) and adds them; returns their ids, or null when cancelled. */
+async function importAgents(): Promise<string[] | null> {
+  const options = { properties: ['openFile', 'multiSelections'] as const, filters: [{ name: 'JSON', extensions: ['json'] }] }
+  const result = mainWindow
+    ? await dialog.showOpenDialog(mainWindow, { ...options, properties: [...options.properties] })
+    : await dialog.showOpenDialog({ ...options, properties: [...options.properties] })
+  if (result.canceled || !result.filePaths.length) return null
+  return result.filePaths.map((f) => agentStore.importJson(fs.readFileSync(f, 'utf8')))
+}
+
+/** Restarts into a downloaded update, or opens the release page when this copy cannot install it. */
+async function installUpdate(): Promise<void> {
+  const state = updater.snapshot()
+  if (state.status === 'ready') return updater.install()
+  if (state.latest) await shell.openExternal(state.latest.url)
+}
+
+function createMenu(): AppMenu {
+  return new AppMenu({
+    command: (cmd: MenuCommand) => showWindowAndSend('menu:command', cmd),
+    settings: () => settings.get(),
+    agents: () => agentStore.all(),
+    update: () => updater.snapshot(),
+    checkForUpdates: () => updater.check(),
+    downloadUpdate: () => updater.download(),
+    installUpdate,
+    openFolder: (dir) => {
+      const target = resolveDir(dir)
+      fs.mkdirSync(target, { recursive: true })
+      void shell.openPath(target)
+    },
+    importAgents: () =>
+      void importAgents()
+        .then((ids) => ids?.length && showWindowAndSend('menu:command', { type: 'view', view: 'agents' } satisfies MenuCommand))
+        .catch((err) => dialog.showErrorBox('Import Agents', (err as Error).message)),
+    reloadTools: () => void toolLoader.reload(),
+    restoreDefaultTools: () => void toolLoader.restoreDefaults(),
+    version: appVersion(),
+    homepage: appHomepage()
+  })
 }
 
 function notify(title: string, body: string, chatId: string): void {
@@ -256,6 +304,7 @@ function registerIpc(): void {
       automations.setDir(next.automationsDir)
     if (patch.webhookPort && patch.webhookPort !== before.webhookPort) automations.setWebhookPort(next.webhookPort)
     if (patch.autoUpdate !== undefined && patch.autoUpdate !== before.autoUpdate) updater.setAutomatic(next.autoUpdate)
+    appMenu?.build() // folders and "Show Reasoning" come from the settings
     if (patch.chatsDir && resolveDir(patch.chatsDir) !== resolveDir(before.chatsDir)) {
       engine.stopAll()
       store.setDir(resolveDir(next.chatsDir))
@@ -324,14 +373,7 @@ function registerIpc(): void {
     fs.writeFileSync(result.filePath, json)
     return result.filePath
   })
-  ipcMain.handle('agents:import', async () => {
-    const result = await dialog.showOpenDialog(mainWindow!, {
-      properties: ['openFile', 'multiSelections'],
-      filters: [{ name: 'JSON', extensions: ['json'] }]
-    })
-    if (result.canceled || !result.filePaths.length) return null
-    return result.filePaths.map((f) => agentStore.importJson(fs.readFileSync(f, 'utf8')))
-  })
+  ipcMain.handle('agents:import', () => importAgents())
   ipcMain.handle('agents:delete', (_e, id: string) => {
     agentStore.delete(id)
     if (settings.get().defaultAgentId === id) {
@@ -352,10 +394,10 @@ function registerIpc(): void {
   ipcMain.handle('update:state', () => updater.snapshot())
   ipcMain.handle('update:check', () => updater.check())
   ipcMain.handle('update:download', () => updater.download())
-  ipcMain.handle('update:install', async () => {
-    const state = updater.snapshot()
-    if (state.status === 'ready') return updater.install()
-    if (state.latest) await shell.openExternal(state.latest.url)
+  ipcMain.handle('update:install', () => installUpdate())
+
+  ipcMain.on('menu:state', (_e, state: MenuState) => {
+    if (state && typeof state.labels === 'object' && typeof state.context === 'object') appMenu?.setState(state)
   })
 
   ipcMain.handle('shell:open-path', async (_e, target: string) => {
@@ -411,7 +453,8 @@ app.whenReady().then(() => {
   if (process.platform === 'darwin') app.dock?.setIcon(nativeImage.createFromPath(iconPath))
   app.setAboutPanelOptions({
     applicationName: APP_NAME,
-    applicationVersion: app.getVersion(),
+    applicationVersion: appVersion(), // app.getVersion() is the rewritten one on macOS (2026.12.1-5.3)
+    version: '',
     iconPath,
     copyright: 'A local, tool-using chatbot'
   })
@@ -441,9 +484,10 @@ app.whenReady().then(() => {
   toolLoader = new ToolLoader(path.join(app.getAppPath(), 'resources', 'default-tools'), (state) =>
     send('tools:state', state)
   )
-  agentStore = new AgentStore(path.join(app.getAppPath(), 'resources', 'default-agents'), (state) =>
+  agentStore = new AgentStore(path.join(app.getAppPath(), 'resources', 'default-agents'), (state) => {
     send('agents:state', state)
-  )
+    appMenu?.build() // File → New Chat with Agent
+  })
 
   memory = new MemoryStore(() => settings.get().memoryDir)
   checkpoints = new CheckpointManager(path.join(octoDir, 'checkpoints'))
@@ -482,9 +526,14 @@ app.whenReady().then(() => {
     (state) => send('automations:state', state)
   )
 
-  updater = new Updater((state) => send('update:state', state))
+  updater = new Updater((state) => {
+    send('update:state', state)
+    appMenu?.onUpdateState(state)
+  })
   updater.setAutomatic(settings.get().autoUpdate)
 
+  appMenu = createMenu()
+  appMenu.build()
   registerIpc()
   createWindow(true)
 

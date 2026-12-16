@@ -151,6 +151,14 @@ after an update. Release versions are compared number by number (`2026.12.16.1` 
 - Chats are titled automatically after the first reply; rename or delete from the sidebar (double-click to rename).
 - **Thinking effort:** the Effort dropdown to the right of the send button (low, medium, high, xhigh, max; default uses the agent's `effort`, or the model's own default if the agent has none) is saved per chat. Claude Code agents get it as `--effort`; OpenAI-compatible servers get `reasoning_effort` (xhigh and max are sent as `high`), which only some servers honor.
 - Stop, regenerate, copy, and ⌘N / Ctrl+N for a new chat.
+- **Menu** (the menu bar on macOS, the window's menu on Windows and Linux), in the interface's language:
+  - **File:** new chat (⌘N), new chat with a chosen agent, import agents, and open any of the app's folders
+    (workspace, chat history, agents, agent memory, automations, tools, MCP servers).
+  - **Chat:** stop the reply (⌘.), regenerate the last reply, compact the conversation, archive or unarchive.
+  - **View:** chats, agents and automations (⌘1, ⌘2, ⌘3), *Show reasoning*, zoom, full screen, developer tools.
+  - **Tools:** tool and MCP server settings, reload tools, restore the default tools.
+  - **Help:** the project on GitHub, release notes and issues. Updates and Settings (⌘,) are in the *OctoCoder*
+    menu on macOS; on Windows and Linux, Settings (Ctrl+,) is under File and updates and About under Help.
 - **Token meter** above the message box: what the next request will send (the server's own count when it
   reports usage, else an estimate marked `~`). Set the model's **context window** in Settings to see how full it is.
 - **Prompt reading progress (llama.cpp):** before a reply starts, the server has to read the whole conversation, which

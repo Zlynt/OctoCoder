@@ -65,6 +65,8 @@ const api: OctoApi = {
   downloadUpdate: () => ipcRenderer.invoke('update:download'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
   onUpdateState: (listener) => subscribe('update:state', listener),
+  setMenuState: (state) => ipcRenderer.send('menu:state', state),
+  onMenuCommand: (listener) => subscribe('menu:command', listener),
   onEvent: (listener) => {
     const handler = (_e: IpcRendererEvent, event: ChatEvent) => listener(event)
     ipcRenderer.on('chat:event', handler)

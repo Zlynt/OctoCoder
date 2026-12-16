@@ -1,5 +1,7 @@
 // Types shared by the main process, preload bridge and renderer.
 
+import type { MenuCommand, MenuState } from './menu'
+
 export interface ToolCall {
   id: string
   type: 'function'
@@ -626,5 +628,8 @@ export interface OctoApi {
   /** Restarts into the downloaded update, or opens the release page when this copy cannot install it. */
   installUpdate(): Promise<void>
   onUpdateState(listener: (state: UpdateState) => void): () => void
+  /** Sends the menu its translated labels and the open chat's state (see shared/menu.ts). */
+  setMenuState(state: MenuState): void
+  onMenuCommand(listener: (command: MenuCommand) => void): () => void
   onEvent(listener: (event: ChatEvent) => void): () => void
 }
