@@ -90,6 +90,35 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # macOS: load the OctoCoder signing certificate from the repository secrets, so
+      # scripts/sign-mac.cjs signs the app with it (see scripts/make-signing-cert.sh). Without the
+      # secrets (a fork's pull request, for one) the app stays signed ad hoc.
+      - name: Load the macOS signing certificate
+        if: matrix.name == 'macos'
+        env:
+          MAC_CERT_P12: ${{ secrets.MAC_CERT_P12 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+        run: |
+          if [ -z "$MAC_CERT_P12" ]; then
+            echo "::warning::No MAC_CERT_P12 secret: the macOS app is signed ad hoc."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(openssl rand -hex 16)"
+          printf '%s' "$MAC_CERT_P12" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$MAC_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          rm "$RUNNER_TEMP/signing.p12"
+          identity="$(security find-identity -p codesigning "$keychain" | awk '/^ *[0-9]+\)/ { print $2; exit }')"
+          if [ -z "$identity" ]; then
+            echo "::error::MAC_CERT_P12 holds no code signing certificate."
+            exit 1
+          fi
+          echo "MAC_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "MAC_SIGN_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
       # --publish never: electron-builder would otherwise try to upload a release when it sees a tag.
       - run: npm run ${{ matrix.script }} -- --publish never
         env:
