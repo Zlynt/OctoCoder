@@ -172,10 +172,14 @@ export class AppMenu {
         { label: l('Zoom Out'), role: 'zoomOut' },
         separator,
         { label: l('Toggle Full Screen'), role: 'togglefullscreen' },
-        separator,
-        // Kept in packaged builds: handy for debugging your own tools and MCP servers.
-        { label: l('Toggle Developer Tools'), role: 'toggleDevTools' },
-        ...(app.isPackaged ? [] : [{ label: l('Reload'), role: 'reload' } as const])
+        // Developer items only in dev builds (npm run dev), never in the released app.
+        ...(app.isPackaged
+          ? []
+          : [
+              separator,
+              { label: l('Toggle Developer Tools'), role: 'toggleDevTools' } as const,
+              { label: l('Reload'), role: 'reload' } as const
+            ])
       ]
     }
 
