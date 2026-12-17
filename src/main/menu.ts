@@ -214,8 +214,10 @@ export class AppMenu {
       label: l('Help'),
       role: 'help',
       submenu: [
+        { label: l('Setup Assistant…'), click: this.send({ type: 'setup' }) },
         ...(page
           ? [
+              separator,
               { label: l('{app} on GitHub'), click: () => void shell.openExternal(page) },
               { label: l('Release Notes'), click: () => void shell.openExternal(`${page}/releases`) },
               { label: l('Report an Issue'), click: () => void shell.openExternal(`${page}/issues`) }

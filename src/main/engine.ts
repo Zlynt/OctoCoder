@@ -10,6 +10,7 @@ import path from 'node:path'
 import { activeHistory, contextTokens, estimateTokens, IMAGE_CHARS, lastCompaction } from '@shared/tokens'
 import { streamChat, complete, isLlamaCpp, serverSupportsVision, type StreamChunk } from './llm'
 import { CheckpointManager } from './checkpoints'
+import { ModelGate, modelLimit } from './modelGate'
 import { callSignature, looksUnfinished, resolveBudget, RunGuard, type LoopVerdict } from './loopGuard'
 import { formatMemory, MemoryStore } from './memory'
 import { parseToolArgs, resolveTool, validateArgs } from './toolArgs'
@@ -138,7 +139,39 @@ export class ChatEngine {
   /** Files each chat has read, as they were then: editing needs a fresh read. */
   private seenFiles = new Map<string, Map<string, { mtimeMs: number; size: number }>>()
 
-  constructor(private deps: EngineDeps) {}
+  /** Caps how many requests run on one model at once (Settings → "Agents at once per model"). */
+  private gate: ModelGate
+
+  constructor(private deps: EngineDeps) {
+    this.gate = new ModelGate((model) => modelLimit(this.deps.getSettings(), model))
+  }
+
+  /** Call after the per-model limits change: a higher limit lets waiting agents in at once. */
+  limitsChanged(): void {
+    this.gate.pumpAll()
+  }
+
+  /**
+   * Runs one request to the model server once the model has a free slot, telling the chat while it
+   * waits (unless `messageId` is empty). The slot is given back when `fn` settles.
+   */
+  private async withModelSlot<T>(chat: Chat, messageId: string, model: string, signal: AbortSignal, fn: () => Promise<T>): Promise<T> {
+    let waited = false
+    const release = await this.gate
+      .acquire(model, signal, (ahead) => {
+        if (!messageId) return // a background request (the chat title) with nothing to show it on
+        waited = true
+        this.emit({ chatId: chat.id, type: 'model-wait', messageId, model, ahead })
+      })
+      .finally(() => {
+        if (waited) this.emit({ chatId: chat.id, type: 'model-wait', messageId, model, ahead: null })
+      })
+    try {
+      return await fn()
+    } finally {
+      release()
+    }
+  }
 
   isRunning(chatId: string): boolean {
     return this.runs.has(chatId)
@@ -613,7 +646,9 @@ export class ChatEngine {
       let step: StepResult
       for (let attempt = 0; ; attempt++) {
         try {
-          step = await this.streamStep(chat, assistant, body, settings, signal)
+          step = await this.withModelSlot(chat, assistant.id, String(body.model), signal, () =>
+            this.streamStep(chat, assistant, body, settings, signal)
+          )
           break
         } catch (err) {
           delete assistant.tool_calls // possibly incomplete JSON, never send it back
@@ -1597,7 +1632,7 @@ export class ChatEngine {
 
     for (let attempt = 0, trim = false; ; attempt++) {
       try {
-        return await request(trim)
+        return await this.withModelSlot(chat, msg.id, this.modelFor(chat, agent) || settings.model, signal, () => request(trim))
       } catch (err) {
         if (signal.aborted || attempt >= MAX_NETWORK_RETRIES) throw err
         if (!trim && isContextOverflow(err)) trim = true
@@ -1662,11 +1697,14 @@ export class ChatEngine {
       if (!firstUser.content.trim()) throw new Error('nothing to summarize')
       if (this.harnessFor(chat, this.agentFor(chat)) === 'claude-code') throw new Error('no local model for titles')
       const settings = this.deps.getSettings()
-      const res = await complete({
+      const model = this.modelFor(chat, this.agentFor(chat)) || settings.model
+      // A title is not worth a long wait for a busy model: the timeout covers the wait in line too.
+      const signal = AbortSignal.timeout(30000)
+      const res = await this.withModelSlot(chat, '', model, signal, () => complete({
         ...settings,
-        signal: AbortSignal.timeout(30000),
+        signal,
         body: {
-          model: this.modelFor(chat, this.agentFor(chat)) || settings.model,
+          model,
           max_tokens: 24,
           temperature: 0.3,
           chat_template_kwargs: { enable_thinking: false },
@@ -1677,7 +1715,7 @@ export class ChatEngine {
             }
           ]
         }
-      })
+      }))
       const raw = res.choices?.[0]?.message?.content ?? ''
       const cleaned = raw
         .replace(/<think>[\s\S]*?<\/think>/g, '')

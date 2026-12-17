@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react'
-import { AlertCircle, Brain, Check, ChevronRight, Copy, FoldVertical, History, Info, Pencil, RotateCcw, Undo2, Wrench } from 'lucide-react'
+import { AlertCircle, Brain, Check, ChevronRight, Copy, FoldVertical, History, Hourglass, Info, Pencil, RotateCcw, Undo2, Wrench } from 'lucide-react'
 import type {
   AgentDefinition,
   ApprovalDecision,
@@ -18,6 +18,7 @@ import { ToolCard } from '@/components/ToolCard'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
+import type { ModelWait } from '@/lib/store'
 import { N_, useI18n } from '@/lib/i18n'
 import { CODE_ROWS, OCTOPUS_INNER, OCTOPUS_VIEWBOX } from '@shared/octopus'
 import { formatTokens } from '@shared/tokens'
@@ -181,11 +182,13 @@ const Notice = memo(function Notice({ message }: { message: NoticeMessage }) {
 const Compaction = memo(function Compaction({
   message,
   showReasoning,
-  progress
+  progress,
+  wait
 }: {
   message: CompactionMessage
   showReasoning: boolean
   progress?: PromptProgress
+  wait?: ModelWait
 }) {
   const { t } = useI18n()
   const running = message.status === 'running'
@@ -253,7 +256,7 @@ const Compaction = memo(function Compaction({
       )}
       {running && !message.content && !message.reasoning && (
         <div className="flex justify-center">
-          <OctoSwim progress={progress} />
+          <OctoSwim progress={progress} wait={wait} />
         </div>
       )}
       {thoughts && (open || running) && (
@@ -377,8 +380,8 @@ function PromptBar({ progress }: { progress: PromptProgress }) {
 }
 
 /** The logo octopus swimming through a stream of scrolling code, talking through a balloon. */
-function OctoSwim({ progress }: { progress?: PromptProgress }) {
-  const { t } = useI18n()
+function OctoSwim({ progress, wait }: { progress?: PromptProgress; wait?: ModelWait }) {
+  const { t, tn } = useI18n()
   return (
     <div className="flex flex-col gap-3">
     <div role="status" aria-label={t('Thinking')} className="relative mt-16 h-24 w-72">
@@ -405,6 +408,16 @@ function OctoSwim({ progress }: { progress?: PromptProgress }) {
       </div>
       <OctoBalloon />
     </div>
+    {wait && (
+      <p className="flex w-72 items-center justify-center gap-1.5 text-xs text-muted-foreground" role="status">
+        <Hourglass className="size-3.5 shrink-0 animate-pulse" />
+        <span className="min-w-0 truncate" title={wait.model}>
+          {wait.ahead > 0
+            ? tn(wait.ahead, 'Waiting for {model}: {n} request ahead', 'Waiting for {model}: {n} requests ahead', { model: wait.model })
+            : t('Waiting for {model}: next in line', { model: wait.model })}
+        </span>
+      </p>
+    )}
     {progress && <PromptBar progress={progress} />}
     </div>
   )
@@ -414,6 +427,8 @@ interface AssistantProps {
   message: AssistantMessage
   /** How far the server has read this request's prompt (llama.cpp). */
   progress?: PromptProgress
+  /** Waiting for a free slot on the model. */
+  wait?: ModelWait
   showReasoning: boolean
   canRegenerate: boolean
   onRegenerate: () => void
@@ -422,6 +437,7 @@ interface AssistantProps {
 const AssistantReply = memo(function AssistantReply({
   message,
   progress,
+  wait,
   showReasoning,
   canRegenerate,
   onRegenerate
@@ -439,7 +455,7 @@ const AssistantReply = memo(function AssistantReply({
     <div className="group space-y-2">
       {showReasoning && message.reasoning.trim() && <Reasoning text={message.reasoning} streaming={thinking} />}
       {hasContent && <Markdown text={message.content} />}
-      {thinking && !message.reasoning && <OctoSwim progress={progress} />}
+      {thinking && !message.reasoning && <OctoSwim progress={progress} wait={wait} />}
       {pendingCalls.map((c, i) => (
         <div key={c.id || i} className="flex items-center gap-2 text-xs text-muted-foreground">
           <Wrench className="size-3.5 animate-pulse" />
@@ -475,6 +491,8 @@ interface ListProps {
   checkpoints: Checkpoint[]
   /** Prompt reading progress per message id (llama.cpp). */
   progress: Record<string, PromptProgress>
+  /** Requests waiting for a free slot on their model, per message id. */
+  waits: Record<string, ModelWait>
   onRewind: (messageId: string, mode: 'files' | 'both') => void
   onEdit: (messageId: string, text: string) => void
   onRegenerate: () => void
@@ -490,6 +508,7 @@ export function MessageList({
   agents,
   checkpoints,
   progress,
+  waits,
   onRewind,
   onEdit,
   onRegenerate,
@@ -531,7 +550,7 @@ export function MessageList({
               />
             )
           if (m.role === 'notice') return <Notice key={m.id} message={m} />
-          if (m.role === 'compaction') return <Compaction key={m.id} message={m} showReasoning={showReasoning} progress={progress[m.id]} />
+          if (m.role === 'compaction') return <Compaction key={m.id} message={m} showReasoning={showReasoning} progress={progress[m.id]} wait={waits[m.id]} />
           if (m.role === 'tool')
             return <ToolCard key={m.id} message={m} agents={agents} onDecision={onDecision} onAnswer={onAnswer} onOpenChat={onOpenChat} />
           return (
@@ -539,6 +558,7 @@ export function MessageList({
               key={m.id}
               message={m}
               progress={progress[m.id]}
+              wait={waits[m.id]}
               showReasoning={showReasoning}
               canRegenerate={!running && i === lastAssistant}
               onRegenerate={onRegenerate}

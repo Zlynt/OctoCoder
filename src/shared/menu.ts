@@ -14,6 +14,8 @@ export type MenuCommand =
   | { type: 'compact' }
   | { type: 'archive' }
   | { type: 'toggle-reasoning' }
+  /** Shows the welcome screen's setup again. */
+  | { type: 'setup' }
 
 /** The open chat, as far as the menu cares. */
 export interface MenuContext {
@@ -110,6 +112,7 @@ export const MENU_LABELS = [
   '{app} on GitHub',
   'Release Notes',
   'Report an Issue',
+  'Setup Assistant…',
   // Update dialogs
   'You’re up to date',
   '{app} {version} is the newest version.',

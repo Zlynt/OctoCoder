@@ -221,6 +221,13 @@ export interface Settings {
   /** Default model; agents can override it. */
   model: string
   temperature: number
+  /**
+   * How many agents may send requests to the same model at once (model server only); the rest wait
+   * their turn. 0 = unlimited. modelAgentLimits overrides it per model id.
+   */
+  maxAgentsPerModel: number
+  /** Per-model override of maxAgentsPerModel, by model id. 0 = unlimited for that model. */
+  modelAgentLimits: Record<string, number>
   /** Default limits for one reply's tool loop; agents can override them. */
   budget: Budget
   /** The model's context window in tokens, for the usage meter and automatic compacting (0 = unknown). */
@@ -253,6 +260,8 @@ export interface Settings {
   claudePath: string
   /** Check for new versions every few hours and download them; they install when the app quits or restarts. */
   autoUpdate: boolean
+  /** The welcome screen's setup has been finished or skipped. */
+  setupComplete: boolean
 }
 
 export type UpdateStatus = 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'ready' | 'installing' | 'error'
@@ -536,6 +545,8 @@ export type ChatEvent =
   | { chatId: string; type: 'delta'; messageId: string; content: string; reasoning: string }
   /** The model server is reading the prompt for this message (llama.cpp only): not stored, only shown. */
   | { chatId: string; type: 'prompt-progress'; messageId: string; progress: PromptProgress }
+  /** The request for this message waits for a free slot on its model (see maxAgentsPerModel); `ahead` null: it got one. */
+  | { chatId: string; type: 'model-wait'; messageId: string; model: string; ahead: number | null }
   | { chatId: string; type: 'chat-updated'; meta: ChatMeta }
   | { chatId: string; type: 'checkpoint'; checkpoint: Checkpoint }
 

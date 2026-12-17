@@ -7,6 +7,7 @@ import { Composer } from '@/components/Composer'
 import { MessageList } from '@/components/Messages'
 import { SettingsDialog, type SettingsTab } from '@/components/SettingsDialog'
 import { Sidebar, type View } from '@/components/Sidebar'
+import { Welcome } from '@/components/Welcome'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useAgentsState, useAutomationsState } from '@/lib/live'
@@ -197,6 +198,9 @@ export default function App() {
         return void store.archiveChat(active.id, !active.archived).catch((err) => setSendError(cleanIpcError(err)))
       case 'toggle-reasoning':
         return void (settings && updateSettings({ showReasoning: !settings.showReasoning }))
+      case 'setup':
+        setSettingsOpen(false)
+        return void updateSettings({ setupComplete: false })
     }
   }
   useEffect(() => window.octo.onMenuCommand((cmd) => onMenuCommand.current(cmd)), [])
@@ -211,6 +215,14 @@ export default function App() {
       context: { chat: menuChat, running: store.running, compactable, archivable: menuArchivable, archived: menuArchived }
     })
   }, [lang, menuChat, store.running, compactable, menuArchivable, menuArchived])
+
+  if (settings && !settings.setupComplete) {
+    return (
+      <TooltipProvider delayDuration={400}>
+        <Welcome settings={settings} agents={agents} onFinish={updateSettings} />
+      </TooltipProvider>
+    )
+  }
 
   return (
     <TooltipProvider delayDuration={400}>
@@ -339,6 +351,7 @@ export default function App() {
                   agents={agents}
                   checkpoints={active?.checkpoints ?? []}
                   progress={store.progress}
+                  waits={store.waits}
                   onRewind={(id, mode) => void rewind(id, mode)}
                   onEdit={(id, text) => void editAndResend(id, text)}
                   onRegenerate={regenerate}
