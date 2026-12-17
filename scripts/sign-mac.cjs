@@ -4,7 +4,7 @@
 // about who built it, and each build looks like a different app to macOS, so permissions (folder
 // access) are lost on every update and the updater cannot tell a real update from another app.
 // Signed with one certificate, every build gets the same designated requirement
-// ("identifier com.octocoder.app and certificate root = <the certificate>"): macOS keeps the
+// ("identifier com.octocoder.app and certificate leaf = <the certificate>"): macOS keeps the
 // permissions, and the updater only installs an update signed the same way (src/main/updater.ts).
 //
 // The certificate is self-signed (see scripts/make-signing-cert.sh), so Gatekeeper still blocks a
@@ -57,8 +57,39 @@ function sign(target, identity, keychain) {
   execFileSync('/usr/bin/codesign', [...args, target], { stdio: ['ignore', 'ignore', 'inherit'] })
 }
 
+/**
+ * Fails early, with what codesign can see, when it cannot use the identity: a bare "no identity
+ * found" from codesign says nothing about why (keychain missing, locked, or not on the search list).
+ */
+function checkIdentity(identity, keychain) {
+  const run = (args) => {
+    try {
+      return execFileSync('/usr/bin/security', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    } catch (err) {
+      return String(err.stdout || '') + String(err.stderr || err.message)
+    }
+  }
+  const inKeychain = keychain ? run(['find-identity', '-p', 'codesigning', keychain]) : ''
+  const searchable = run(['find-identity', '-p', 'codesigning'])
+  if (searchable.includes(identity)) return
+  const list = run(['list-keychains', '-d', 'user']).trim()
+  if (inKeychain.includes(identity)) {
+    // Recent macOS finds it through --keychain anyway; older releases (CI runners) report "no identity found".
+    console.warn(
+      `sign-mac: ${keychain} holds the identity but is not on the keychain search list; if codesign says ` +
+        `"no identity found", add it with \`security list-keychains -d user -s\`. Search list:\n${list}`
+    )
+    return
+  }
+  console.error(`sign-mac: the identity ${identity} is in no keychain codesign can use.`)
+  if (keychain) console.error(`sign-mac: ${fs.existsSync(keychain) ? 'checked' : 'missing:'} ${keychain}\n${inKeychain.trim()}`)
+  console.error(`sign-mac: search list:\n${list}`)
+  throw new Error(`Signing identity ${identity} is not available to codesign`)
+}
+
 /** Signs inside out: loose binaries, then nested bundles (deepest first), then the app itself. */
 function signApp(app, identity, keychain) {
+  checkIdentity(identity, keychain)
   const { files, bundles } = collect(app)
   // A binary that is a bundle's main executable is sealed by signing that bundle.
   const bundleExecutables = new Set()

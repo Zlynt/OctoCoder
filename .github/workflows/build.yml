@@ -112,6 +112,10 @@ jobs:
           security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$MAC_CERT_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
           rm "$RUNNER_TEMP/signing.p12"
+          # codesign looks identities up through the user's keychain search list, even with --keychain
+          # (on the runner's macOS; newer releases also search the named file): add ours, keep the rest.
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security list-keychains -d user
           identity="$(security find-identity -p codesigning "$keychain" | awk '/^ *[0-9]+\)/ { print $2; exit }')"
           if [ -z "$identity" ]; then
             echo "::error::MAC_CERT_P12 holds no code signing certificate."
@@ -125,6 +129,9 @@ jobs:
           # The macOS build is signed ad hoc (identity '-' in electron-builder.yml); never look for a
           # certificate in the runner's keychain.
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Remove the macOS signing keychain
+        if: always() && matrix.name == 'macos' && env.MAC_SIGN_KEYCHAIN != ''
+        run: security delete-keychain "$MAC_SIGN_KEYCHAIN" || true
       # electron-builder writes 2026.12.15.3 as 2026.12.1-5.3 in file names; put the real version back.
       - run: node scripts/name-artifacts.cjs
       - uses: actions/upload-artifact@v4
