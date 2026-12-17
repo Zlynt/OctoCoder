@@ -169,6 +169,8 @@ export interface Chat {
   model?: string
   /** Provider override for this chat; the agent's harness when unset. */
   harness?: AgentHarness
+  /** Model server override for this chat (harness "openai"); the agent's server when unset. */
+  server?: string
   /** Restore points: the workspace as it was before a turn changed it. */
   checkpoints?: Checkpoint[]
   /** Hidden from the chat list (shown under "Archived"). Delegated chats follow their parent. */
@@ -202,6 +204,7 @@ export interface ChatMeta {
   effort?: ThinkingEffort
   model?: string
   harness?: AgentHarness
+  server?: string
   archived?: boolean
   running: boolean
   /** A tool call in this chat is waiting for the user's approval or answer. */
@@ -215,11 +218,22 @@ export interface ToolPermission {
   autoApprove: boolean
 }
 
-export interface Settings {
+/** An OpenAI-compatible model server (llama.cpp, Ollama, vLLM, LM Studio, a hosted API...). */
+export interface ModelServer {
+  /** Stable id, referenced by agents (`server:` in their file) and chats. Kept when the server is renamed. */
+  id: string
+  name: string
   baseUrl: string
   apiKey: string
-  /** Default model; agents can override it. */
+  /** Model used on this server when the agent or chat does not name one. */
   model: string
+}
+
+export interface Settings {
+  /** The model servers agents can run on. */
+  servers: ModelServer[]
+  /** Server for agents and chats that do not choose one. */
+  defaultServerId: string
   temperature: number
   /**
    * How many agents may send requests to the same model at once (model server only); the rest wait
@@ -262,6 +276,29 @@ export interface Settings {
   autoUpdate: boolean
   /** The welcome screen's setup has been finished or skipped. */
   setupComplete: boolean
+}
+
+/** A server by id; an unknown or missing id means the default server (or the first one). */
+export function resolveServer(settings: Pick<Settings, 'servers' | 'defaultServerId'>, id?: string): ModelServer | undefined {
+  const servers = settings.servers ?? []
+  return (
+    (id ? servers.find((s) => s.id === id) : undefined) ??
+    servers.find((s) => s.id === settings.defaultServerId) ??
+    servers[0]
+  )
+}
+
+/** A new server id from its name, unlike the ids in `taken`. */
+export function serverIdFor(name: string, taken: string[]): string {
+  const base =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 32) || 'server'
+  let id = base
+  for (let n = 2; taken.includes(id); n++) id = `${base}-${n}`
+  return id
 }
 
 export type UpdateStatus = 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'ready' | 'installing' | 'error'
@@ -322,8 +359,10 @@ export interface AgentDefinition {
   /** What the agent is for. Shown to other agents that can delegate to it. */
   description: string
   systemPrompt: string
-  /** Overrides the default model. */
+  /** Overrides the default model (the server's own, or Claude Code's). */
   model?: string
+  /** Model server id (harness "openai"); the default server when unset or gone. */
+  server?: string
   temperature?: number
   /** Overrides the default workspace folder. */
   workspaceDir?: string
@@ -546,7 +585,7 @@ export type ChatEvent =
   /** The model server is reading the prompt for this message (llama.cpp only): not stored, only shown. */
   | { chatId: string; type: 'prompt-progress'; messageId: string; progress: PromptProgress }
   /** The request for this message waits for a free slot on its model (see maxAgentsPerModel); `ahead` null: it got one. */
-  | { chatId: string; type: 'model-wait'; messageId: string; model: string; ahead: number | null }
+  | { chatId: string; type: 'model-wait'; messageId: string; model: string; server?: string; ahead: number | null }
   | { chatId: string; type: 'chat-updated'; meta: ChatMeta }
   | { chatId: string; type: 'checkpoint'; checkpoint: Checkpoint }
 
@@ -568,7 +607,8 @@ export interface OctoApi {
   setChatAgent(chatId: string, agentId: string): Promise<ChatMeta | null>
   /** Sets the chat's thinking effort; undefined restores the default. */
   setChatEffort(chatId: string, effort: ThinkingEffort | undefined): Promise<ChatMeta | null>
-  setChatModel(chatId: string, harness: AgentHarness | undefined, model: string | undefined): Promise<ChatMeta | null>
+  /** Sets the chat's provider and model; undefined harness/server keep the agent's, undefined model the default. */
+  setChatModel(chatId: string, harness: AgentHarness | undefined, model: string | undefined, server?: string): Promise<ChatMeta | null>
   deleteChat(id: string): Promise<void>
   /** Moves a chat (with the chats of agents it delegated to) in or out of the archive. Fails while it is running. */
   archiveChat(id: string, archived: boolean): Promise<ChatMeta | null>

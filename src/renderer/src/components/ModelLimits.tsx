@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { Plus, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { ModelInput } from '@/components/ModelInput'
 import { Label } from '@/components/ui/label'
 import { useI18n } from '@/lib/i18n'
 
@@ -56,22 +57,17 @@ export function ModelLimits({ value, onChange, overrides, onOverridesChange, mod
         {t('How many agents may send requests to the same model at the same time; the others wait their turn. Match what the server can run in parallel (llama.cpp: --parallel). Agents running tools hold no slot. Does not apply to Claude Code.')}
       </p>
       <div className="flex items-center gap-2">
-        <span className="w-48 shrink-0 text-sm text-muted-foreground">{t('Every model')}</span>
+        <span className="w-64 shrink-0 text-sm text-muted-foreground">{t('Every model')}</span>
         <Input type="number" min={0} step={1} className="w-24" value={value} onChange={(e) => onChange(parseLimit(e.target.value))} />
       </div>
-      <datalist id="model-limit-options">
-        {models.map((m) => (
-          <option key={m} value={m} />
-        ))}
-      </datalist>
       {rows.map((row, i) => (
         <div key={i} className="flex items-center gap-2">
-          <Input
-            list="model-limit-options"
-            className="w-48 shrink-0 font-mono text-xs"
+          <ModelInput
+            className="w-64 shrink-0"
             placeholder={t('Model')}
             value={row.model}
-            onChange={(e) => update(rows.map((r, j) => (j === i ? { ...r, model: e.target.value } : r)))}
+            models={models}
+            onChange={(v) => update(rows.map((r, j) => (j === i ? { ...r, model: v } : r)))}
           />
           <Input
             type="number"

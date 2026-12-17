@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, Archive, Bot, CornerUpLeft, Info, Plug, X, Zap } from 'lucide-react'
-import { CLAUDE_MODELS, type AgentDefinition, type AgentHarness, ApprovalDecision, type ImageUpload, McpState, QuestionAnswer, Settings } from '@shared/types'
+import { CLAUDE_MODELS, resolveServer, type AgentDefinition, type AgentHarness, ApprovalDecision, type Chat, type ImageUpload, McpState, QuestionAnswer, Settings } from '@shared/types'
 import { AgentsView } from '@/components/AgentsView'
 import { AutomationsView } from '@/components/AutomationsView'
 import { Composer } from '@/components/Composer'
@@ -16,6 +16,7 @@ import { useChatStore } from '@/lib/store'
 import { activeHistory, tokenStats } from '@shared/tokens'
 import { MENU_LABELS, type MenuCommand } from '@shared/menu'
 import { cn } from '@/lib/utils'
+import { useServerModels } from '@/lib/servers'
 import { N_, useI18n } from '@/lib/i18n'
 
 const SUGGESTIONS = [
@@ -258,15 +259,14 @@ export default function App() {
               view === 'chat' && active ? (
                 <ModelPicker
                   settings={settings}
-                  harness={active.harness ?? agent?.harness ?? 'openai'}
-                  agentHarness={agent?.harness ?? 'openai'}
-                  value={active.model || (!active.harness || active.harness === (agent?.harness ?? 'openai') ? agent?.model : '') || ''}
-                  onChange={(h, m) => void store.setModel(active.id, h, m)}
+                  chat={active}
+                  agent={agent}
+                  onChange={(h, m, server) => void store.setModel(active.id, h, m, server)}
                   disabled={store.running}
                 />
               ) : (
                 <span className="no-drag max-w-56 shrink-0 truncate rounded-md bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground">
-                  {settings.model}
+                  {resolveServer(settings)?.model}
                 </span>
               )
             )}
@@ -494,66 +494,76 @@ const MCP_STATES: Record<McpState['status'][number]['state'], string> = {
   authorizing: N_('signing in')
 }
 
-const PROVIDERS: { id: AgentHarness; label: string }[] = [
-  { id: 'openai', label: N_('Local server') },
-  { id: 'claude-code', label: 'Claude Code' }
-]
+const CLAUDE = 'claude-code'
+const serverValue = (id: string) => `server:${id}`
 
-/** Per-chat provider and model override. Applies to this chat only. */
+/** Where an agent runs, as a provider picker value: "claude-code" or "server:<id>". */
+function providerOf(settings: Settings, harness: AgentHarness, serverId?: string): string {
+  return harness === 'claude-code' ? CLAUDE : serverValue(resolveServer(settings, serverId)?.id ?? '')
+}
+
+/** Per-chat provider (a model server or Claude Code) and model override. Applies to this chat only. */
 function ModelPicker({
   settings,
-  harness,
-  agentHarness,
-  value,
+  chat,
+  agent,
   onChange,
   disabled
 }: {
   settings: Settings
-  harness: AgentHarness
-  agentHarness: AgentHarness
-  value: string
-  onChange: (harness: AgentHarness | undefined, model: string | undefined) => void
+  chat: Pick<Chat, 'harness' | 'server' | 'model'>
+  agent?: AgentDefinition
+  onChange: (harness: AgentHarness | undefined, model: string | undefined, server?: string) => void
   disabled?: boolean
 }) {
   const { t } = useI18n()
+  const harness = chat.harness ?? agent?.harness ?? 'openai'
   const claude = harness === 'claude-code'
-  const [remote, setRemote] = useState<string[]>([])
-  useEffect(() => {
-    if (claude) return
-    window.octo
-      .listModels({ baseUrl: settings.baseUrl, apiKey: settings.apiKey })
-      .then(setRemote)
-      .catch(() => setRemote([]))
-  }, [claude, settings.baseUrl, settings.apiKey])
+  const server = claude ? undefined : resolveServer(settings, chat.server ?? agent?.server)
+  const provider = providerOf(settings, harness, chat.server ?? agent?.server)
+  const agentProvider = providerOf(settings, agent?.harness ?? 'openai', agent?.server)
+  const remote = useServerModels(server)
 
-  const shown = value || (claude ? '' : settings.model)
+  // The agent's model applies only where the agent runs; elsewhere the server's own default.
+  const shown = chat.model || (provider === agentProvider ? agent?.model : '') || server?.model || ''
   const options = claude ? CLAUDE_MODELS.map((m) => ({ id: m.id, label: m.label })) : remote.map((m) => ({ id: m, label: m }))
   if (shown && !options.some((o) => o.id === shown)) options.unshift({ id: shown, label: shown })
   const trigger =
     'no-drag h-6 shrink-0 gap-1 border-0 bg-muted px-2 text-xs text-muted-foreground shadow-none'
 
+  /** The chat's override for a provider: none when it is where the agent runs anyway. */
+  const override = (value: string): [AgentHarness | undefined, string | undefined] =>
+    value === agentProvider ? [undefined, undefined] : value === CLAUDE ? ['claude-code', undefined] : ['openai', value.slice('server:'.length)]
+
   return (
     <>
       <Select
-        value={harness}
+        value={provider}
         // Switching provider drops the model, which belongs to the old one.
-        onValueChange={(h) => onChange(h === agentHarness ? undefined : (h as AgentHarness), undefined)}
+        onValueChange={(v) => {
+          const [h, s] = override(v)
+          onChange(h, undefined, s)
+        }}
         disabled={disabled}
       >
-        <SelectTrigger size="sm" className={trigger} title={t('Provider for this chat')}>
+        <SelectTrigger size="sm" className={`${trigger} max-w-40`} title={t('Provider for this chat')}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          {PROVIDERS.map((p) => (
-            <SelectItem key={p.id} value={p.id}>
-              {t(p.label)}
+          {settings.servers.map((s) => (
+            <SelectItem key={s.id} value={serverValue(s.id)}>
+              {s.name}
             </SelectItem>
           ))}
+          <SelectItem value={CLAUDE}>Claude Code</SelectItem>
         </SelectContent>
       </Select>
       <Select
         value={shown || undefined}
-        onValueChange={(m) => onChange(harness === agentHarness ? undefined : harness, m)}
+        onValueChange={(m) => {
+          const [h, s] = override(provider)
+          onChange(h, m, s)
+        }}
         disabled={disabled}
       >
         <SelectTrigger size="sm" className={`${trigger} max-w-56 font-mono`} title={t('Model for this chat')}>

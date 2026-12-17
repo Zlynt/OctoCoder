@@ -8,7 +8,7 @@
 export type MenuCommand =
   | { type: 'new-chat'; agentId?: string }
   | { type: 'view'; view: 'chat' | 'agents' | 'automations' }
-  | { type: 'settings'; tab: 'general' | 'tools' | 'mcp' | 'updates' }
+  | { type: 'settings'; tab: 'general' | 'servers' | 'tools' | 'mcp' | 'updates' }
   | { type: 'stop' }
   | { type: 'regenerate' }
   | { type: 'compact' }
