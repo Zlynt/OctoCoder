@@ -56,6 +56,8 @@ const DEFAULT_SETTINGS: Settings = {
   apiKey: '',
   model: 'Qwen3.5-9B-UD-Q4_K_XL',
   temperature: 0.7,
+  maxAgentsPerModel: 0,
+  modelAgentLimits: {},
   budget: DEFAULT_BUDGET,
   contextWindow: 0,
   autoCompact: 80,
@@ -71,7 +73,8 @@ const DEFAULT_SETTINGS: Settings = {
   defaultAgentId: 'octocoder',
   webhookPort: 4777,
   claudePath: '',
-  autoUpdate: true
+  autoUpdate: true,
+  setupComplete: false
 }
 
 let mainWindow: BrowserWindow | null = null
@@ -304,6 +307,7 @@ function registerIpc(): void {
     if (patch.automationsDir && resolveDir(patch.automationsDir) !== resolveDir(before.automationsDir))
       automations.setDir(next.automationsDir)
     if (patch.webhookPort && patch.webhookPort !== before.webhookPort) automations.setWebhookPort(next.webhookPort)
+    if (patch.maxAgentsPerModel !== undefined || patch.modelAgentLimits) engine.limitsChanged()
     if (patch.autoUpdate !== undefined && patch.autoUpdate !== before.autoUpdate) updater.setAutomatic(next.autoUpdate)
     appMenu?.build() // folders and "Show Reasoning" come from the settings
     if (patch.chatsDir && resolveDir(patch.chatsDir) !== resolveDir(before.chatsDir)) {
@@ -460,7 +464,17 @@ app.whenReady().then(() => {
     copyright: 'A local, tool-using chatbot'
   })
   const userData = app.getPath('userData')
-  settings = new SettingsStore(path.join(userData, 'settings.json'), DEFAULT_SETTINGS)
+  const settingsFile = path.join(userData, 'settings.json')
+  // Installs from before the welcome screen are already set up; only a first run shows it.
+  const upgrading = (() => {
+    try {
+      return (JSON.parse(fs.readFileSync(settingsFile, 'utf8')) as Partial<Settings>).setupComplete === undefined
+    } catch {
+      return false // no settings yet: a first run
+    }
+  })()
+  settings = new SettingsStore(settingsFile, DEFAULT_SETTINGS)
+  if (upgrading) settings.set({ setupComplete: true })
   // The global system prompt moved into the agents; maxToolRounds became the budget.
   settings.set({ systemPrompt: undefined, maxToolRounds: undefined } as Partial<Settings>)
   // Settings saved before the budget had four fields (or none) get the defaults for the rest.

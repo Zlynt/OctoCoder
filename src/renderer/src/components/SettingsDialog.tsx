@@ -3,6 +3,7 @@ import { AlertTriangle, FolderOpen, RefreshCw, RotateCcw } from 'lucide-react'
 import type { AgentDefinition, McpState, Settings, ToolInfo } from '@shared/types'
 import { McpPanel } from '@/components/McpPanel'
 import { BudgetFields } from '@/components/BudgetFields'
+import { ModelLimits } from '@/components/ModelLimits'
 import { UpdateSettings } from '@/components/Updates'
 import { Button } from '@/components/ui/button'
 import {
@@ -176,6 +177,15 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
                     onChange={(e) => set('autoCompact', Math.min(100, Math.max(0, Number(e.target.value))))}
                   />
                 </Field>
+                <div className="sm:col-span-2">
+                  <ModelLimits
+                    value={draft.maxAgentsPerModel ?? 0}
+                    onChange={(v) => set('maxAgentsPerModel', v)}
+                    overrides={draft.modelAgentLimits ?? {}}
+                    onOverridesChange={(v) => set('modelAgentLimits', v)}
+                    models={models}
+                  />
+                </div>
                 <div className="space-y-1.5 sm:col-span-2">
                   <Label>{t('Limits per reply (0 = unlimited; agents can override)')}</Label>
                   <p className="text-xs text-muted-foreground">

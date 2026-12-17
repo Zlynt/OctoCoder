@@ -4,6 +4,12 @@
 import { useCallback, useEffect, useReducer, useRef } from 'react'
 import type { AgentHarness, Chat, ChatEvent, ChatMeta, Message, PromptProgress, RewindResult, ThinkingEffort } from '@shared/types'
 
+/** A request waiting its turn on a model: `ahead` requests are before it in line. */
+export interface ModelWait {
+  model: string
+  ahead: number
+}
+
 interface State {
   chats: ChatMeta[]
   activeId: string | null
@@ -12,6 +18,8 @@ interface State {
   errors: Record<string, string | undefined>
   /** How far the server has read the prompt, per message of the open chat (llama.cpp). */
   progress: Record<string, PromptProgress>
+  /** Requests of the open chat waiting for a free slot on their model, per message id. */
+  waits: Record<string, ModelWait>
   loaded: boolean
 }
 
@@ -59,6 +67,12 @@ function applyEvent(state: State, event: ChatEvent): State {
 
   if (!state.active || state.active.id !== chatId) return state
   if (event.type === 'prompt-progress') return { ...state, progress: { ...state.progress, [event.messageId]: event.progress } }
+  if (event.type === 'model-wait') {
+    const waits = { ...state.waits }
+    if (event.ahead === null) delete waits[event.messageId]
+    else waits[event.messageId] = { model: event.model, ahead: event.ahead }
+    return { ...state, waits }
+  }
   const chat = state.active
   switch (event.type) {
     case 'message-added':
@@ -94,7 +108,7 @@ function reducer(state: State, action: Action): State {
     case 'chats':
       return { ...state, chats: sortChats(action.chats), loaded: true }
     case 'select':
-      return { ...state, activeId: action.id, progress: {} }
+      return { ...state, activeId: action.id, progress: {}, waits: {} }
     case 'active':
       // Ignore a late response for a chat the user already navigated away from.
       if (action.chat && action.chat.id !== state.activeId) return state
@@ -132,6 +146,7 @@ export function useChatStore() {
     active: null,
     errors: {},
     progress: {},
+    waits: {},
     loaded: false
   })
 
