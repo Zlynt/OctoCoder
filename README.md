@@ -275,7 +275,8 @@ model. One is the default. An agent runs on the default server unless its `serve
 (pick it under "Runs on" on the Agents page), and the header of each chat can switch it to another
 server, or to Claude Code, for that chat only. An agent whose server was removed runs on the
 default one. Delegated agents use their own server, so a big model on one machine can hand tasks
-to a small one on another.
+to a small one on another. Claude Code is listed there too, with a green dot and its version when
+the CLI works; making it the default runs every agent that names no server through Claude Code.
 
 **Delegation:** every agent in `agents` becomes a tool, `agent__<id>`, that takes a `task` and
 optional `context`.
@@ -292,7 +293,7 @@ against the README, AGENTS.md, specs and tickets).
 **Claude Code harness:** set `harness: claude-code` on an agent (or pick it on the Agents page) to
 run its turns through the [Claude Code](https://claude.com/claude-code) CLI instead of the
 OpenAI-compatible server. Claude Code must be installed and signed in; set its path in Settings →
-General if `claude` isn't on your PATH.
+Servers → Claude Code if `claude` isn't on your PATH.
 - Claude Code runs its own agent loop and built-in tools in the agent's workspace folder. Its text,
   thinking and tool calls appear in the chat (tool cards are display-only). The Claude Code session is
   resumed on each message.

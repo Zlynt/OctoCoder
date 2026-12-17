@@ -505,5 +505,13 @@ export const uk: Dictionary = {
   "Fill in:": "Заповнити:",
   "Choose a model": "Вибрати модель",
   "Test the connection to list the server’s models": "Перевірте з’єднання, щоб побачити моделі сервера",
-  "{n} models on the server": {"one": "{n} модель на сервері", "few": "{n} моделі на сервері", "many": "{n} моделей на сервері", "other": "{n} моделі на сервері"}
+  "{n} models on the server": {"one": "{n} модель на сервері", "few": "{n} моделі на сервері", "many": "{n} моделей на сервері", "other": "{n} моделі на сервері"},
+  "Could not run it": "Не вдалося запустити",
+  "Checking…": "Перевірка…",
+  "Not found": "Не знайдено",
+  "Claude Code has to work first": "Спершу Claude Code має працювати",
+  "Runs agents through the Claude Code CLI, with its own tools and your Claude sign-in. Pick it per agent (“Runs on”), per chat next to the model, or make it the default.": "Запускає агентів через CLI Claude Code з його власними інструментами та вашим входом у Claude. Виберіть його для агента («Працює на»), для чату поруч із моделлю або зробіть типовим.",
+  "Path to claude (empty = “claude” from PATH)": "Шлях до claude (порожньо = «claude» з PATH)",
+  "Claude Code {version} is ready.": "Claude Code {version} готовий.",
+  "Claude Code is ready.": "Claude Code готовий."
 }

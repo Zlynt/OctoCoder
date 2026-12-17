@@ -3,9 +3,10 @@
 // workspace; we stream its JSON events (see ChatEngine.loopClaudeCode) and resume its session
 // on the next message.
 
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { PERMISSION_TOOL } from './permissionServer'
+import type { ClaudeCodeStatus } from '@shared/types'
 
 export interface ClaudeCodeOptions {
   /** Path or name of the CLI; defaults to "claude". */
@@ -164,4 +165,25 @@ export function blockImages(content: ClaudeBlock['content']): Array<{ mimeType: 
 export function blockText(content: ClaudeBlock['content']): string {
   if (typeof content === 'string') return content
   return (content ?? []).map((c) => c.text ?? '').join('\n')
+}
+
+/** Whether the Claude Code CLI runs: `<command> --version`, e.g. "2.4.1 (Claude Code)". */
+export function claudeCodeStatus(command: string): Promise<ClaudeCodeStatus> {
+  return new Promise((resolve) => {
+    execFile(command.trim() || 'claude', ['--version'], { timeout: 15000, env: process.env }, (err, stdout, stderr) => {
+      if (err) {
+        const code = (err as NodeJS.ErrnoException).code
+        resolve({
+          ok: false,
+          error:
+            code === 'ENOENT'
+              ? `"${command.trim() || 'claude'}" was not found. Install Claude Code, or set the full path to it.`
+              : (String(stderr).trim() || err.message).split('\n')[0]
+        })
+        return
+      }
+      const version = /\d+\.\d+[\w.-]*/.exec(String(stdout))?.[0]
+      resolve({ ok: true, version })
+    })
+  })
 }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Bot, Brain, Check, Download, FolderOpen, MessageSquarePlus, Plus, Star, Trash2, Upload } from 'lucide-react'
-import { resolveServer, type AgentDefinition, type AgentsState, type Settings, type ToolApprovalMode, type ToolInfo } from '@shared/types'
+import { agentHarness, defaultHarness, resolveServer, type AgentDefinition, type AgentsState, type Settings, type ToolApprovalMode, type ToolInfo } from '@shared/types'
 import { BudgetFields } from '@/components/BudgetFields'
 import { ModelInput } from '@/components/ModelInput'
 import { Badge } from '@/components/ui/badge'
@@ -212,17 +212,22 @@ function AgentEditor({
   const dirty = JSON.stringify(draft) !== JSON.stringify(agent)
   // Where the agent runs: "claude-code", "server:<id>", or "default" (whatever the default server is).
   const runsOn = draft.harness === 'claude-code' ? 'claude-code' : draft.server ? `server:${draft.server}` : 'default'
+  // What actually runs it: "default" follows Settings → Servers, which may be Claude Code.
+  const claude = agentHarness(draft, settings) === 'claude-code'
   const setRunsOn = (value: string) => {
     setSaved(false)
-    setDraft((d) => ({
-      ...d,
-      harness: value === 'claude-code' ? 'claude-code' : undefined,
-      server: value.startsWith('server:') ? value.slice('server:'.length) : undefined,
+    setDraft((d) => {
+      const next = {
+        ...d,
+        harness: value === 'claude-code' ? ('claude-code' as const) : undefined,
+        server: value.startsWith('server:') ? value.slice('server:'.length) : undefined
+      }
       // A model belongs to where it runs.
-      model: (value === 'claude-code') === (d.harness === 'claude-code') ? d.model : undefined
-    }))
+      const same = agentHarness(next, settings) === agentHarness(d, settings)
+      return { ...next, model: same ? d.model : undefined }
+    })
   }
-  const server = draft.harness === 'claude-code' ? undefined : resolveServer(settings, draft.server)
+  const server = claude ? undefined : resolveServer(settings, draft.server)
   const serverModels = useServerModels(server)
 
   const save = async () => {
@@ -314,7 +319,11 @@ function AgentEditor({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="default">{t('Default server ({name})', { name: resolveServer(settings)?.name ?? '—' })}</SelectItem>
+              <SelectItem value="default">
+                {t('Default server ({name})', {
+                  name: defaultHarness(settings) === 'claude-code' ? 'Claude Code' : (resolveServer(settings)?.name ?? '—')
+                })}
+              </SelectItem>
               {settings.servers.map((s) => (
                 <SelectItem key={s.id} value={`server:${s.id}`}>
                   {s.name}
@@ -328,7 +337,7 @@ function AgentEditor({
             </SelectContent>
           </Select>
         </Field>
-        {draft.harness === 'claude-code' && (
+        {claude && (
           <Field label={t('Claude Code permissions')}>
             <Select
               value={draft.permissionMode ?? 'default'}
@@ -347,13 +356,13 @@ function AgentEditor({
             </Select>
           </Field>
         )}
-        {draft.harness === 'claude-code' && (
+        {claude && (
           <p className="text-xs text-muted-foreground sm:col-span-2">
             {t('Claude Code runs the turns with its own tools in the workspace folder. OctoCoder tools, MCP servers and delegation are not available. Tools that need permission ask you in the chat; the mode below changes what needs asking.')}
           </p>
         )}
         <Field label={t('Model')}>
-          {draft.harness === 'claude-code' ? (
+          {claude ? (
             <Select
               value={draft.model || '__default'}
               onValueChange={(v) => set('model', v === '__default' ? undefined : v)}
@@ -446,7 +455,7 @@ function AgentEditor({
             onCheckedChange={(v) => set('readAgentsMd', v ? undefined : false)}
           />
         </div>
-        {draft.harness !== 'claude-code' && (
+        {!claude && (
           <div className="space-y-1.5 sm:col-span-2">
             <Label>{t('Limits per reply')}</Label>
             <p className="text-xs text-muted-foreground">
@@ -455,7 +464,7 @@ function AgentEditor({
             <BudgetFields value={draft.budget ?? {}} inherited={settings.budget} onChange={(b) => set('budget', Object.keys(b).length ? b : undefined)} />
           </div>
         )}
-        {draft.harness !== 'claude-code' && (
+        {!claude && (
           <div className="flex items-center justify-between gap-4 rounded-md border p-3 sm:col-span-2">
             <div className="space-y-0.5">
               <Label>{t('Summarize when a limit is reached')}</Label>
@@ -516,7 +525,7 @@ function AgentEditor({
           isNew={!!isNew}
           enabled={draft.memory !== false}
           onEnabledChange={(v) => set('memory', v ? undefined : false)}
-          readOnly={draft.harness === 'claude-code'}
+          readOnly={claude}
         />
       </div>
 

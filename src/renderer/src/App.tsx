@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, Archive, Bot, CornerUpLeft, Info, Plug, X, Zap } from 'lucide-react'
-import { CLAUDE_MODELS, resolveServer, type AgentDefinition, type AgentHarness, ApprovalDecision, type Chat, type ImageUpload, McpState, QuestionAnswer, Settings } from '@shared/types'
+import { CLAUDE_MODELS, agentHarness, defaultHarness, resolveServer, type AgentDefinition, type AgentHarness, ApprovalDecision, type Chat, type ImageUpload, McpState, QuestionAnswer, Settings } from '@shared/types'
 import { AgentsView } from '@/components/AgentsView'
 import { AutomationsView } from '@/components/AutomationsView'
 import { Composer } from '@/components/Composer'
@@ -266,7 +266,7 @@ export default function App() {
                 />
               ) : (
                 <span className="no-drag max-w-56 shrink-0 truncate rounded-md bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground">
-                  {resolveServer(settings)?.model}
+                  {defaultHarness(settings) === 'claude-code' ? 'Claude Code' : resolveServer(settings)?.model}
                 </span>
               )
             )}
@@ -517,11 +517,11 @@ function ModelPicker({
   disabled?: boolean
 }) {
   const { t } = useI18n()
-  const harness = chat.harness ?? agent?.harness ?? 'openai'
+  const harness = chat.harness ?? agentHarness(agent, settings)
   const claude = harness === 'claude-code'
   const server = claude ? undefined : resolveServer(settings, chat.server ?? agent?.server)
   const provider = providerOf(settings, harness, chat.server ?? agent?.server)
-  const agentProvider = providerOf(settings, agent?.harness ?? 'openai', agent?.server)
+  const agentProvider = providerOf(settings, agentHarness(agent, settings), agent?.server)
   const remote = useServerModels(server)
 
   // The agent's model applies only where the agent runs; elsewhere the server's own default.

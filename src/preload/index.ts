@@ -28,6 +28,7 @@ const api: OctoApi = {
     ipcRenderer.invoke('tool:approval', chatId, messageId, decision),
   answerQuestion: (chatId, messageId, answer) => ipcRenderer.invoke('tool:answer', chatId, messageId, answer),
   getSettings: () => ipcRenderer.invoke('settings:get'),
+  claudeCodeStatus: (path) => ipcRenderer.invoke('claude:status', path),
   setSettings: (patch) => ipcRenderer.invoke('settings:set', patch),
   listModels: (connection) => ipcRenderer.invoke('models:list', connection),
   pickDirectory: (defaultPath) => ipcRenderer.invoke('dialog:pick-directory', defaultPath),
