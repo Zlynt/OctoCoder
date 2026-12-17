@@ -43,7 +43,7 @@ import type {
   UserQuestion
 } from '@shared/types'
 
-import { DEFAULT_QUESTION_TIMEOUT, MAX_IMAGES_PER_MESSAGE, THINKING_EFFORTS, resolveServer, type AgentHarness, type ModelServer } from '@shared/types'
+import { DEFAULT_QUESTION_TIMEOUT, MAX_IMAGES_PER_MESSAGE, THINKING_EFFORTS, agentHarness, resolveServer, type AgentHarness, type ModelServer } from '@shared/types'
 
 type Decision = ApprovalDecision | 'cancel'
 
@@ -306,7 +306,7 @@ export class ChatEngine {
 
   /** The provider a chat runs on: its own override, else its agent's. */
   harnessFor(chat: Chat, agent: AgentDefinition): AgentHarness {
-    return chat.harness ?? agent.harness ?? 'openai'
+    return chat.harness ?? agentHarness(agent, this.deps.getSettings())
   }
 
   /** The model server a chat runs on (harness "openai"): its own, else its agent's, else the default. */
@@ -319,7 +319,7 @@ export class ChatEngine {
   /** The chat runs where its agent does (same harness and, for model servers, the same server). */
   private onAgentProvider(chat: Chat, agent: AgentDefinition): boolean {
     const harness = this.harnessFor(chat, agent)
-    if (harness !== (agent.harness ?? 'openai')) return false
+    if (harness !== agentHarness(agent, this.deps.getSettings())) return false
     if (harness === 'claude-code') return true
     const settings = this.deps.getSettings()
     return resolveServer(settings, chat.server ?? agent.server)?.id === resolveServer(settings, agent.server)?.id
@@ -412,7 +412,7 @@ export class ChatEngine {
     const settings = this.deps.getSettings()
     const allowed = (t: Tool) => !agent.tools || agent.tools.some((p) => matchesPattern(t.name, p))
     const tools = this.deps.getTools().filter((t) => toolPermission(settings, t).enabled && allowed(t))
-    if (agent.memory !== false && (agent.harness ?? 'openai') === 'openai') {
+    if (agent.memory !== false && agentHarness(agent, this.deps.getSettings()) === 'openai') {
       for (const t of this.memoryTools(agent)) if (!tools.some((x) => x.name === t.name)) tools.push(t)
     }
     return [...tools, ...this.delegationTools(agent, chain)]

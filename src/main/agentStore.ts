@@ -148,10 +148,9 @@ function serializeAgent(agent: AgentDefinition): string {
   if (agent.agents?.length) front.agents = agent.agents
   if (agent.readAgentsMd === false) front.readAgentsMd = false
   if (agent.effort) front.effort = agent.effort
-  if (agent.harness === 'claude-code') {
-    front.harness = agent.harness
-    if (agent.permissionMode) front.permissionMode = agent.permissionMode
-  }
+  if (agent.harness === 'claude-code') front.harness = agent.harness
+  // Also without harness: the agent may run on Claude Code because it is the default.
+  if (agent.permissionMode && agent.harness !== 'openai' && !agent.server) front.permissionMode = agent.permissionMode
   return `---\n${YAML.stringify(front, { lineWidth: 0 })}---\n\n${agent.systemPrompt.trim()}\n`
 }
 

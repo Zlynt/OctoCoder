@@ -9,6 +9,7 @@ import { MemoryStore } from './memory'
 import { DEFAULT_BUDGET } from './loopGuard'
 import { ChatStore, SettingsStore } from './store'
 import { listModels } from './llm'
+import { claudeCodeStatus } from './claudeCode'
 import type { Tool } from './tools'
 import { McpManager } from './mcp'
 import { McpConfigStore } from './mcpConfig'
@@ -325,6 +326,7 @@ function registerIpc(): void {
     }
     return next
   })
+  ipcMain.handle('claude:status', (_e, command: string) => claudeCodeStatus(String(command ?? '')))
   ipcMain.handle('models:list', (_e, connection: { baseUrl: string; apiKey: string }) => listModels(connection))
 
   ipcMain.handle('tools:state', () => {

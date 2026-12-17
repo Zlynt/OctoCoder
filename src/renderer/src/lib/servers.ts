@@ -1,7 +1,7 @@
 // Model server helpers shared by Settings → Servers, the welcome screen and the model pickers.
 
 import { useEffect, useState } from 'react'
-import { serverIdFor, type ModelServer } from '@shared/types'
+import { CLAUDE_CODE_ID, serverIdFor, type ModelServer } from '@shared/types'
 
 /** Common OpenAI-compatible servers and their default addresses. */
 export const SERVER_PRESETS = [
@@ -36,7 +36,7 @@ export function finalizeServers(servers: ModelServer[], defaultServerId: string)
     if (defaultServerId === s.id) nextDefault = id
     return { ...clean, id }
   })
-  if (!out.some((s) => s.id === nextDefault)) nextDefault = out[0]?.id ?? ''
+  if (nextDefault !== CLAUDE_CODE_ID && !out.some((s) => s.id === nextDefault)) nextDefault = out[0]?.id ?? ''
   return { servers: out, defaultServerId: nextDefault }
 }
 

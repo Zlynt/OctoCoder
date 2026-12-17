@@ -4,7 +4,7 @@
 
 import { useState } from 'react'
 import { ArrowLeft, ArrowRight, Check, FolderOpen, Loader2, PlugZap } from 'lucide-react'
-import { resolveServer, type AgentDefinition, type ModelServer, type Settings } from '@shared/types'
+import { CLAUDE_CODE_ID, resolveServer, type AgentDefinition, type ModelServer, type Settings } from '@shared/types'
 import { OCTOPUS_INNER, OCTOPUS_VIEWBOX } from '@shared/octopus'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -291,7 +291,8 @@ export function Welcome({ settings, agents, onFinish }: Props) {
                       draft.servers.some((s) => s.id === server.id)
                         ? draft.servers.map((s) => (s.id === server.id ? server : s))
                         : [...draft.servers, server],
-                      server.id
+                      // Claude Code stays the default if it was; otherwise this server becomes it.
+                      draft.defaultServerId === CLAUDE_CODE_ID ? CLAUDE_CODE_ID : server.id
                     ),
                     contextWindow: draft.contextWindow,
                     claudePath: draft.claudePath.trim(),

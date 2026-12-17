@@ -187,14 +187,6 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
                     onChange={(e) => set('webhookPort', Number(e.target.value))}
                   />
                 </Field>
-                <Field label={t('Claude Code path (for agents using the Claude Code harness; empty = “claude” from PATH)')}>
-                  <Input
-                    value={draft.claudePath}
-                    className="font-mono text-xs"
-                    placeholder="claude"
-                    onChange={(e) => set('claudePath', e.target.value)}
-                  />
-                </Field>
                 <FolderField
                   label={t('Chat history folder (one .json file per chat)')}
                   value={draft.chatsDir}
@@ -241,6 +233,8 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
                 servers={draft.servers}
                 defaultServerId={draft.defaultServerId}
                 onChange={(servers, defaultServerId) => setDraft((d) => ({ ...d, servers, defaultServerId }))}
+                claudePath={draft.claudePath}
+                onClaudePathChange={(v) => set('claudePath', v)}
               />
             </TabsContent>
 

@@ -505,5 +505,13 @@ export const fr: Dictionary = {
   "Fill in:": "Remplir :",
   "Choose a model": "Choisir un modèle",
   "Test the connection to list the server’s models": "Testez la connexion pour voir les modèles du serveur",
-  "{n} models on the server": {"one": "{n} modèle sur le serveur", "other": "{n} modèles sur le serveur"}
+  "{n} models on the server": {"one": "{n} modèle sur le serveur", "other": "{n} modèles sur le serveur"},
+  "Could not run it": "Impossible de l’exécuter",
+  "Checking…": "Vérification…",
+  "Not found": "Introuvable",
+  "Claude Code has to work first": "Claude Code doit d’abord fonctionner",
+  "Runs agents through the Claude Code CLI, with its own tools and your Claude sign-in. Pick it per agent (“Runs on”), per chat next to the model, or make it the default.": "Exécute les agents avec la CLI Claude Code, avec ses propres outils et votre connexion Claude. Choisissez-le par agent (« S’exécute sur »), par conversation à côté du modèle, ou faites-en le défaut.",
+  "Path to claude (empty = “claude” from PATH)": "Chemin vers claude (vide = « claude » du PATH)",
+  "Claude Code {version} is ready.": "Claude Code {version} est prêt.",
+  "Claude Code is ready.": "Claude Code est prêt."
 }

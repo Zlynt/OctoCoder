@@ -232,7 +232,7 @@ export interface ModelServer {
 export interface Settings {
   /** The model servers agents can run on. */
   servers: ModelServer[]
-  /** Server for agents and chats that do not choose one. */
+  /** Server for agents and chats that do not choose one; CLAUDE_CODE_ID makes Claude Code the default. */
   defaultServerId: string
   temperature: number
   /**
@@ -278,6 +278,26 @@ export interface Settings {
   setupComplete: boolean
 }
 
+/** defaultServerId when Claude Code is the default; never a model server's id. */
+export const CLAUDE_CODE_ID = 'claude-code'
+
+/** What runs agents that choose neither a harness nor a server. */
+export function defaultHarness(settings: Pick<Settings, 'defaultServerId'>): AgentHarness {
+  return settings.defaultServerId === CLAUDE_CODE_ID ? 'claude-code' : 'openai'
+}
+
+/** What runs an agent: its own harness, a model server when it names one, else the default. */
+export function agentHarness(agent: Pick<AgentDefinition, 'harness' | 'server'> | undefined, settings: Pick<Settings, 'defaultServerId'>): AgentHarness {
+  return agent?.harness ?? (agent?.server ? 'openai' : defaultHarness(settings))
+}
+
+/** Whether the Claude Code CLI answers (`claude --version`). */
+export interface ClaudeCodeStatus {
+  ok: boolean
+  version?: string
+  error?: string
+}
+
 /** A server by id; an unknown or missing id means the default server (or the first one). */
 export function resolveServer(settings: Pick<Settings, 'servers' | 'defaultServerId'>, id?: string): ModelServer | undefined {
   const servers = settings.servers ?? []
@@ -297,7 +317,7 @@ export function serverIdFor(name: string, taken: string[]): string {
       .replace(/^-+|-+$/g, '')
       .slice(0, 32) || 'server'
   let id = base
-  for (let n = 2; taken.includes(id); n++) id = `${base}-${n}`
+  for (let n = 2; taken.includes(id) || id === CLAUDE_CODE_ID; n++) id = `${base}-${n}`
   return id
 }
 
@@ -635,6 +655,8 @@ export interface OctoApi {
   getSettings(): Promise<Settings>
   setSettings(patch: Partial<Settings>): Promise<Settings>
   listModels(connection: { baseUrl: string; apiKey: string }): Promise<string[]>
+  /** Runs `<path> --version` (empty path: "claude" from PATH). */
+  claudeCodeStatus(path: string): Promise<ClaudeCodeStatus>
   getToolsState(): Promise<ToolsState>
   reloadTools(): Promise<void>
   restoreDefaultTools(): Promise<void>
