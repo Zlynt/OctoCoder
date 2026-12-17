@@ -262,11 +262,20 @@ tools: [list_directory, read_file, run_command, "mcp__github__*"]   # omit for e
 agents: [project-manager]                                       # agents it can delegate to
 # effort: high   (default thinking effort; chats can override)
 # model: other-model        workspace: /path/to/repo        readAgentsMd: false
+# server: gpu-box   (model server id from Settings → Servers; default: the default server)
 # budget: { steps: 30, toolCalls: 100, outputTokens: 50000, minutes: 20 }   # limits per reply, see Budgets
 # memory: false   (turn off the agent's long-term memory)
 ---
 You are a meticulous QA engineer...
 ```
+
+**Model servers:** add as many OpenAI-compatible servers as you like in Settings → **Servers**,
+local (llama.cpp, Ollama, LM Studio, vLLM) or remote, each with its own address, API key and default
+model. One is the default. An agent runs on the default server unless its `server:` names another
+(pick it under "Runs on" on the Agents page), and the header of each chat can switch it to another
+server, or to Claude Code, for that chat only. An agent whose server was removed runs on the
+default one. Delegated agents use their own server, so a big model on one machine can hand tasks
+to a small one on another.
 
 **Delegation:** every agent in `agents` becomes a tool, `agent__<id>`, that takes a `task` and
 optional `context`.

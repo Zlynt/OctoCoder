@@ -43,7 +43,7 @@ import type {
   UserQuestion
 } from '@shared/types'
 
-import { DEFAULT_QUESTION_TIMEOUT, MAX_IMAGES_PER_MESSAGE, THINKING_EFFORTS, type AgentHarness } from '@shared/types'
+import { DEFAULT_QUESTION_TIMEOUT, MAX_IMAGES_PER_MESSAGE, THINKING_EFFORTS, resolveServer, type AgentHarness, type ModelServer } from '@shared/types'
 
 type Decision = ApprovalDecision | 'cancel'
 
@@ -143,7 +143,8 @@ export class ChatEngine {
   private gate: ModelGate
 
   constructor(private deps: EngineDeps) {
-    this.gate = new ModelGate((model) => modelLimit(this.deps.getSettings(), model))
+    // Keys are "<server id>\n<model>": the same model on two servers waits in two lines, with the model's limit.
+    this.gate = new ModelGate((key) => modelLimit(this.deps.getSettings(), key.slice(key.indexOf('\n') + 1)))
   }
 
   /** Call after the per-model limits change: a higher limit lets waiting agents in at once. */
@@ -155,16 +156,25 @@ export class ChatEngine {
    * Runs one request to the model server once the model has a free slot, telling the chat while it
    * waits (unless `messageId` is empty). The slot is given back when `fn` settles.
    */
-  private async withModelSlot<T>(chat: Chat, messageId: string, model: string, signal: AbortSignal, fn: () => Promise<T>): Promise<T> {
+  private async withModelSlot<T>(
+    chat: Chat,
+    messageId: string,
+    server: ModelServer,
+    model: string,
+    signal: AbortSignal,
+    fn: () => Promise<T>
+  ): Promise<T> {
     let waited = false
+    // The server's name only when there is a choice of servers.
+    const serverName = this.deps.getSettings().servers.length > 1 ? server.name : undefined
     const release = await this.gate
-      .acquire(model, signal, (ahead) => {
+      .acquire(`${server.id}\n${model}`, signal, (ahead) => {
         if (!messageId) return // a background request (the chat title) with nothing to show it on
         waited = true
-        this.emit({ chatId: chat.id, type: 'model-wait', messageId, model, ahead })
+        this.emit({ chatId: chat.id, type: 'model-wait', messageId, model, server: serverName, ahead })
       })
       .finally(() => {
-        if (waited) this.emit({ chatId: chat.id, type: 'model-wait', messageId, model, ahead: null })
+        if (waited) this.emit({ chatId: chat.id, type: 'model-wait', messageId, model, server: serverName, ahead: null })
       })
     try {
       return await fn()
@@ -183,7 +193,7 @@ export class ChatEngine {
   }
 
   meta(chat: Chat): ChatMeta {
-    const { id, title, createdAt, updatedAt, agentId, parentId, automationId, effort, model, harness, archived } = chat
+    const { id, title, createdAt, updatedAt, agentId, parentId, automationId, effort, model, harness, server, archived } = chat
     return {
       id,
       title,
@@ -195,6 +205,7 @@ export class ChatEngine {
       effort,
       model,
       harness,
+      server,
       archived,
       running: this.isRunning(id),
       awaitingApproval: this.awaitingApproval(id)
@@ -298,17 +309,41 @@ export class ChatEngine {
     return chat.harness ?? agent.harness ?? 'openai'
   }
 
-  /** The chat's model, falling back to the agent's only when the provider is the agent's own. */
-  modelFor(chat: Chat, agent: AgentDefinition): string | undefined {
-    if (chat.model) return chat.model
-    return this.harnessFor(chat, agent) === (agent.harness ?? 'openai') ? agent.model : undefined
+  /** The model server a chat runs on (harness "openai"): its own, else its agent's, else the default. */
+  serverFor(chat: Chat, agent: AgentDefinition): ModelServer {
+    const server = resolveServer(this.deps.getSettings(), chat.server ?? agent.server)
+    if (!server) throw new Error('No model server is set up. Add one in Settings → Servers.')
+    return server
   }
 
-  setModel(chatId: string, harness: AgentHarness | undefined, model: string | undefined): ChatMeta | null {
+  /** The chat runs where its agent does (same harness and, for model servers, the same server). */
+  private onAgentProvider(chat: Chat, agent: AgentDefinition): boolean {
+    const harness = this.harnessFor(chat, agent)
+    if (harness !== (agent.harness ?? 'openai')) return false
+    if (harness === 'claude-code') return true
+    const settings = this.deps.getSettings()
+    return resolveServer(settings, chat.server ?? agent.server)?.id === resolveServer(settings, agent.server)?.id
+  }
+
+  /** The chat's model, falling back to the agent's only when the chat runs where the agent does. */
+  modelFor(chat: Chat, agent: AgentDefinition): string | undefined {
+    if (chat.model) return chat.model
+    return this.onAgentProvider(chat, agent) ? agent.model : undefined
+  }
+
+  /** The model to ask a server for: the chat's or agent's, else the server's own default. */
+  private serverModel(chat: Chat, agent: AgentDefinition, server: ModelServer): string {
+    return this.modelFor(chat, agent) || server.model
+  }
+
+  setModel(chatId: string, harness: AgentHarness | undefined, model: string | undefined, server?: string): ChatMeta | null {
     const chat = this.deps.store.get(chatId)
     if (!chat) return null
     if (harness && harness !== 'openai' && harness !== 'claude-code') return this.meta(chat)
     chat.harness = harness || undefined
+    // A server only applies to model servers, and only one that exists.
+    chat.server =
+      harness !== 'claude-code' && server && this.deps.getSettings().servers.some((s) => s.id === server) ? server : undefined
     chat.model = model?.trim() || undefined
     this.deps.store.saveNow(chat)
     const meta = this.meta(chat)
@@ -601,6 +636,9 @@ export class ChatEngine {
         if (result.status !== 'done') autoCompactions = MAX_AUTO_COMPACTIONS // the request may still fit; do not keep trying
       }
 
+      // Re-read every step: the user may switch servers or edit them while the agent works. Before
+      // the reply is added, so a missing server does not leave it "streaming".
+      const server = this.serverFor(chat, agent)
       // Re-read every step: tool settings and MCP connections can change mid-conversation.
       const tools = this.toolsForAgent(agent, chain)
       const assistant: AssistantMessage = {
@@ -618,7 +656,7 @@ export class ChatEngine {
       // A server that says it cannot see (llama.cpp started without --mmproj) would fail on every image:
       // leave them out, and tell the user once.
       const hasPictures = activeHistory(chat.messages).some((m) => (m.role === 'user' || m.role === 'tool') && !!m.images?.length)
-      const sendImages = !hasPictures || (await serverSupportsVision(settings)) !== false
+      const sendImages = !hasPictures || (await serverSupportsVision(server)) !== false
       if (!sendImages && !visionWarned) {
         visionWarned = true
         this.notice(
@@ -628,7 +666,7 @@ export class ChatEngine {
         )
       }
       const body: Record<string, unknown> = {
-        model: this.modelFor(chat, agent) || settings.model,
+        model: this.serverModel(chat, agent, server),
         messages: buildApiMessages(chat, agent, settings, memory, this.deps.images, sendImages),
         temperature: agent.temperature ?? settings.temperature,
         stream_options: { include_usage: true }
@@ -637,7 +675,7 @@ export class ChatEngine {
       const effort = chat.effort ?? agent.effort
       if (effort) body.reasoning_effort = effort === 'xhigh' || effort === 'max' ? 'high' : effort
       // llama.cpp reports how far it has read a long prompt, shown while the reply has not started.
-      if (await isLlamaCpp(settings)) body.return_progress = true
+      if (await isLlamaCpp(server)) body.return_progress = true
       if (tools.length) {
         body.tools = tools.map(toOpenAI)
         if (wrapUp) body.tool_choice = 'none'
@@ -646,8 +684,8 @@ export class ChatEngine {
       let step: StepResult
       for (let attempt = 0; ; attempt++) {
         try {
-          step = await this.withModelSlot(chat, assistant.id, String(body.model), signal, () =>
-            this.streamStep(chat, assistant, body, settings, signal)
+          step = await this.withModelSlot(chat, assistant.id, server, String(body.model), signal, () =>
+            this.streamStep(chat, assistant, body, server, signal)
           )
           break
         } catch (err) {
@@ -782,7 +820,7 @@ export class ChatEngine {
     chat: Chat,
     assistant: AssistantMessage,
     body: Record<string, unknown>,
-    settings: Settings,
+    server: ModelServer,
     signal: AbortSignal
   ): Promise<StepResult> {
     const calls: ToolCall[] = []
@@ -791,7 +829,7 @@ export class ChatEngine {
     let usage: StepResult['usage']
     let lastToolEmit = 0
 
-    for await (const chunk of streamChat({ ...settings, body, signal }) as AsyncIterable<StreamChunk>) {
+    for await (const chunk of streamChat({ ...server, body, signal }) as AsyncIterable<StreamChunk>) {
       if (chunk.usage?.prompt_tokens !== undefined || chunk.usage?.completion_tokens !== undefined) {
         usage = { prompt: chunk.usage.prompt_tokens ?? 0, completion: chunk.usage.completion_tokens ?? 0 }
       }
@@ -1584,14 +1622,16 @@ export class ChatEngine {
   ): Promise<string> {
     const tools = this.toolsForAgent(agent, this.chains.get(chat.id) ?? [agent.id])
     const memory = agent.memory === false ? '' : formatMemory(this.deps.memory.read(agent.id), true)
+    const server = this.serverFor(chat, agent)
+    const model = this.serverModel(chat, agent, server)
     const hasPictures = activeHistory(chat.messages).some((m) => (m.role === 'user' || m.role === 'tool') && !!m.images?.length)
-    const sendImages = !hasPictures || (await serverSupportsVision(settings)) !== false
+    const sendImages = !hasPictures || (await serverSupportsVision(server)) !== false
 
     const request = async (trim: boolean): Promise<string> => {
       const messages = buildApiMessages(chat, agent, settings, memory, this.deps.images, sendImages && !trim, trim ? SUMMARY_TOOL_CHARS : 0)
       messages.push({ role: 'user', content: prompt })
       const body: Record<string, unknown> = {
-        model: this.modelFor(chat, agent) || settings.model,
+        model,
         messages,
         temperature: agent.temperature ?? settings.temperature,
         stream_options: { include_usage: true }
@@ -1599,7 +1639,7 @@ export class ChatEngine {
       // Think as hard as for a reply in this chat (see agentLoop).
       const effort = chat.effort ?? agent.effort
       if (effort) body.reasoning_effort = effort === 'xhigh' || effort === 'max' ? 'high' : effort
-      if (await isLlamaCpp(settings)) body.return_progress = true
+      if (await isLlamaCpp(server)) body.return_progress = true
       // Same tool definitions as a normal request (they are part of the cached prompt), but none may be called.
       if (tools.length) {
         body.tools = tools.map(toOpenAI)
@@ -1608,7 +1648,7 @@ export class ChatEngine {
       let content = ''
       let reasoning = ''
       let usage: CompactionMessage['usage']
-      for await (const chunk of streamChat({ ...settings, body, signal }) as AsyncIterable<StreamChunk>) {
+      for await (const chunk of streamChat({ ...server, body, signal }) as AsyncIterable<StreamChunk>) {
         if (chunk.usage?.prompt_tokens !== undefined || chunk.usage?.completion_tokens !== undefined)
           usage = { prompt: chunk.usage.prompt_tokens ?? 0, completion: chunk.usage.completion_tokens ?? 0 }
         if (chunk.prompt_progress) this.promptProgress(chat, msg.id, chunk.prompt_progress)
@@ -1632,7 +1672,7 @@ export class ChatEngine {
 
     for (let attempt = 0, trim = false; ; attempt++) {
       try {
-        return await this.withModelSlot(chat, msg.id, this.modelFor(chat, agent) || settings.model, signal, () => request(trim))
+        return await this.withModelSlot(chat, msg.id, server, model, signal, () => request(trim))
       } catch (err) {
         if (signal.aborted || attempt >= MAX_NETWORK_RETRIES) throw err
         if (!trim && isContextOverflow(err)) trim = true
@@ -1696,12 +1736,13 @@ export class ChatEngine {
     try {
       if (!firstUser.content.trim()) throw new Error('nothing to summarize')
       if (this.harnessFor(chat, this.agentFor(chat)) === 'claude-code') throw new Error('no local model for titles')
-      const settings = this.deps.getSettings()
-      const model = this.modelFor(chat, this.agentFor(chat)) || settings.model
+      const agent = this.agentFor(chat)
+      const server = this.serverFor(chat, agent)
+      const model = this.serverModel(chat, agent, server)
       // A title is not worth a long wait for a busy model: the timeout covers the wait in line too.
       const signal = AbortSignal.timeout(30000)
-      const res = await this.withModelSlot(chat, '', model, signal, () => complete({
-        ...settings,
+      const res = await this.withModelSlot(chat, '', server, model, signal, () => complete({
+        ...server,
         signal,
         body: {
           model,

@@ -7,6 +7,8 @@ import type { AgentHarness, Chat, ChatEvent, ChatMeta, Message, PromptProgress, 
 /** A request waiting its turn on a model: `ahead` requests are before it in line. */
 export interface ModelWait {
   model: string
+  /** The server's name, when there is more than one. */
+  server?: string
   ahead: number
 }
 
@@ -47,7 +49,7 @@ function applyEvent(state: State, event: ChatEvent): State {
     case 'chat-updated': {
       const active =
         state.active?.id === chatId
-          ? { ...state.active, title: event.meta.title, agentId: event.meta.agentId, effort: event.meta.effort, model: event.meta.model, harness: event.meta.harness, archived: event.meta.archived }
+          ? { ...state.active, title: event.meta.title, agentId: event.meta.agentId, effort: event.meta.effort, model: event.meta.model, harness: event.meta.harness, server: event.meta.server, archived: event.meta.archived }
           : state.active
       return { ...state, chats: upsertMeta(state.chats, event.meta), active }
     }
@@ -70,7 +72,7 @@ function applyEvent(state: State, event: ChatEvent): State {
   if (event.type === 'model-wait') {
     const waits = { ...state.waits }
     if (event.ahead === null) delete waits[event.messageId]
-    else waits[event.messageId] = { model: event.model, ahead: event.ahead }
+    else waits[event.messageId] = { model: event.model, server: event.server, ahead: event.ahead }
     return { ...state, waits }
   }
   const chat = state.active
@@ -202,8 +204,8 @@ export function useChatStore() {
     if (meta) dispatch({ type: 'event', event: { chatId, type: 'chat-updated', meta } })
   }, [])
 
-  const setModel = useCallback(async (chatId: string, harness: AgentHarness | undefined, model: string | undefined) => {
-    const meta = await window.octo.setChatModel(chatId, harness, model)
+  const setModel = useCallback(async (chatId: string, harness: AgentHarness | undefined, model: string | undefined, server?: string) => {
+    const meta = await window.octo.setChatModel(chatId, harness, model, server)
     if (meta) dispatch({ type: 'event', event: { chatId, type: 'chat-updated', meta } })
   }, [])
 

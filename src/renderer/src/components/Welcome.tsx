@@ -3,30 +3,21 @@
 // again from Help → Setup Assistant…. Everything here is also in Settings.
 
 import { useState } from 'react'
-import { ArrowLeft, ArrowRight, Check, CheckCircle2, FolderOpen, Loader2, PlugZap, XCircle } from 'lucide-react'
-import type { AgentDefinition, Settings } from '@shared/types'
+import { ArrowLeft, ArrowRight, Check, FolderOpen, Loader2, PlugZap } from 'lucide-react'
+import { resolveServer, type AgentDefinition, type ModelServer, type Settings } from '@shared/types'
 import { OCTOPUS_INNER, OCTOPUS_VIEWBOX } from '@shared/octopus'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { parseLimit } from '@/components/ModelLimits'
-import { cleanIpcError } from '@/lib/mcp'
+import { ProbeResult, probeServer, type Probe } from '@/components/ServersPanel'
+import { SERVER_PRESETS, finalizeServers, newServer } from '@/lib/servers'
 import { cn } from '@/lib/utils'
 import { LANGUAGES, useI18n, type LangChoice } from '@/lib/i18n'
 
-/** Common local OpenAI-compatible servers and their default addresses. */
-const PRESETS = [
-  { name: 'llama.cpp', url: 'http://127.0.0.1:8080/v1' },
-  { name: 'Ollama', url: 'http://127.0.0.1:11434/v1' },
-  { name: 'LM Studio', url: 'http://127.0.0.1:1234/v1' },
-  { name: 'vLLM', url: 'http://127.0.0.1:8000/v1' }
-]
-
 const STEPS = ['welcome', 'server', 'workspace', 'done'] as const
 type Step = (typeof STEPS)[number]
-
-type Probe = { state: 'idle' } | { state: 'testing' } | { state: 'ok'; models: string[] } | { state: 'error'; message: string }
 
 interface Props {
   settings: Settings
@@ -36,34 +27,33 @@ interface Props {
 }
 
 export function Welcome({ settings, agents, onFinish }: Props) {
-  const { t, tn, choice, setChoice } = useI18n()
+  const { t, choice, setChoice } = useI18n()
   const isMac = window.octo.platform === 'darwin'
   const [step, setStep] = useState<Step>('welcome')
   const [draft, setDraft] = useState(settings)
+  // Setup connects the default server; more can be added in Settings → Servers.
+  const [server, setServer] = useState<ModelServer>(() => resolveServer(settings) ?? newServer([]))
   const [probe, setProbe] = useState<Probe>({ state: 'idle' })
   const [saving, setSaving] = useState(false)
   // Agents at once on the chosen model; saved for whichever model is chosen when setup finishes.
-  const [limit, setLimit] = useState(() => settings.modelAgentLimits?.[settings.model] ?? settings.maxAgentsPerModel ?? 0)
+  const [limit, setLimit] = useState(() => settings.modelAgentLimits?.[server.model] ?? settings.maxAgentsPerModel ?? 0)
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((d) => ({ ...d, [key]: value }))
+  const setModel = (model: string) => setServer((s) => ({ ...s, model }))
 
   const index = STEPS.indexOf(step)
   const go = (delta: number) => setStep(STEPS[Math.min(STEPS.length - 1, Math.max(0, index + delta))])
 
-  const test = async (connection = draft) => {
+  const test = async (connection = server) => {
     setProbe({ state: 'testing' })
-    try {
-      const models = await window.octo.listModels({ baseUrl: connection.baseUrl, apiKey: connection.apiKey })
-      setProbe({ state: 'ok', models })
-      // Keep a model the server has; otherwise take its first one.
-      if (models.length && !models.includes(connection.model)) set('model', models[0])
-    } catch (err) {
-      setProbe({ state: 'error', message: cleanIpcError(err) })
-    }
+    const result = await probeServer(connection)
+    setProbe(result)
+    // Keep a model the server has; otherwise take its first one.
+    if (result.state === 'ok' && result.models.length && !result.models.includes(connection.model)) setModel(result.models[0])
   }
 
   // A changed address or key makes the last test result stale.
   const setConnection = (key: 'baseUrl' | 'apiKey', value: string) => {
-    set(key, value)
+    setServer((s) => ({ ...s, [key]: value }))
     setProbe({ state: 'idle' })
   }
 
@@ -139,17 +129,17 @@ export function Welcome({ settings, agents, onFinish }: Props) {
               <div className="space-y-1.5">
                 <Label>{t('Server')}</Label>
                 <div className="flex flex-wrap gap-2">
-                  {PRESETS.map((p) => (
+                  {SERVER_PRESETS.map((p) => (
                     <button
                       key={p.name}
                       onClick={() => {
-                        const next = { ...draft, baseUrl: p.url }
-                        setDraft(next)
+                        const next = { ...server, baseUrl: p.url }
+                        setServer(next)
                         void test(next)
                       }}
                       className={cn(
                         'rounded-full border px-3 py-1 text-xs transition hover:bg-accent',
-                        draft.baseUrl === p.url && 'border-primary bg-primary/10 text-foreground'
+                        server.baseUrl === p.url && 'border-primary bg-primary/10 text-foreground'
                       )}
                     >
                       {p.name}
@@ -163,35 +153,23 @@ export function Welcome({ settings, agents, onFinish }: Props) {
                   <Input
                     id="welcome-url"
                     className="font-mono text-xs"
-                    value={draft.baseUrl}
+                    value={server.baseUrl}
                     onChange={(e) => setConnection('baseUrl', e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && void test()}
                   />
-                  <Button variant="outline" onClick={() => void test()} disabled={probe.state === 'testing' || !draft.baseUrl.trim()}>
+                  <Button variant="outline" onClick={() => void test()} disabled={probe.state === 'testing' || !server.baseUrl.trim()}>
                     {probe.state === 'testing' ? <Loader2 className="animate-spin" /> : <PlugZap />}
                     {t('Test connection')}
                   </Button>
                 </div>
-                {probe.state === 'ok' && (
-                  <p className="flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400">
-                    <CheckCircle2 className="size-3.5" />
-                    {models.length
-                      ? tn(models.length, 'Connected. {n} model available.', 'Connected. {n} models available.')
-                      : t('Connected, but the server lists no models.')}
-                  </p>
-                )}
-                {probe.state === 'error' && (
-                  <p className="flex items-start gap-1.5 text-xs text-red-500">
-                    <XCircle className="mt-px size-3.5 shrink-0" />
-                    <span>{t('Could not connect: {error}', { error: probe.message })}</span>
-                  </p>
-                )}
+                <ProbeResult probe={probe} />
+                <p className="text-xs text-muted-foreground">{t('You can add more servers, local or remote, later in Settings → Servers.')}</p>
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label>{t('Model')}</Label>
                   {models.length ? (
-                    <Select value={draft.model} onValueChange={(v) => set('model', v)}>
+                    <Select value={server.model} onValueChange={setModel}>
                       <SelectTrigger className="w-full font-mono text-xs">
                         <SelectValue />
                       </SelectTrigger>
@@ -204,12 +182,12 @@ export function Welcome({ settings, agents, onFinish }: Props) {
                       </SelectContent>
                     </Select>
                   ) : (
-                    <Input className="font-mono text-xs" value={draft.model} onChange={(e) => set('model', e.target.value)} />
+                    <Input className="font-mono text-xs" value={server.model} onChange={(e) => setModel(e.target.value)} />
                   )}
                 </div>
                 <div className="space-y-1.5">
                   <Label>{t('API key (optional)')}</Label>
-                  <Input type="password" value={draft.apiKey} onChange={(e) => setConnection('apiKey', e.target.value)} />
+                  <Input type="password" value={server.apiKey} onChange={(e) => setConnection('apiKey', e.target.value)} />
                 </div>
                 <div className="space-y-1.5">
                   <Label>{t('Context window (tokens, for the usage meter; 0 = unknown)')}</Label>
@@ -296,8 +274,8 @@ export function Welcome({ settings, agents, onFinish }: Props) {
               <h1 className="text-2xl font-semibold">{t('You’re all set')}</h1>
               <p className="mt-1 text-sm text-muted-foreground">{t('You can change any of this later in Settings.')}</p>
               <dl className="mt-6 w-full divide-y rounded-lg border text-left text-sm">
-                <Summary label={t('Server')} value={draft.baseUrl} mono />
-                <Summary label={t('Model')} value={draft.model || '—'} mono />
+                <Summary label={t('Server')} value={server.baseUrl} mono />
+                <Summary label={t('Model')} value={server.model || '—'} mono />
                 <Summary label={t('Agents at once')} value={limit ? String(limit) : t('Unlimited')} />
                 <Summary label={t('Workspace folder')} value={draft.workspaceDir} mono />
                 <Summary label={t('Default agent (for new chats)')} value={agent?.name ?? '—'} />
@@ -308,12 +286,16 @@ export function Welcome({ settings, agents, onFinish }: Props) {
                 disabled={saving}
                 onClick={() =>
                   void finish({
-                    baseUrl: draft.baseUrl.trim(),
-                    apiKey: draft.apiKey,
-                    model: draft.model.trim(),
+                    // The server set up here becomes (or stays) the default one; other servers are kept.
+                    ...finalizeServers(
+                      draft.servers.some((s) => s.id === server.id)
+                        ? draft.servers.map((s) => (s.id === server.id ? server : s))
+                        : [...draft.servers, server],
+                      server.id
+                    ),
                     contextWindow: draft.contextWindow,
                     claudePath: draft.claudePath.trim(),
-                    modelAgentLimits: limitsFor(draft, draft.model.trim(), limit),
+                    modelAgentLimits: limitsFor(draft, server.model.trim(), limit),
                     workspaceDir: draft.workspaceDir.trim(),
                     defaultAgentId: draft.defaultAgentId
                   })

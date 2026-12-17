@@ -52,9 +52,8 @@ if (!app.commandLine.hasSwitch('user-data-dir')) {
 if (process.platform === 'win32') app.setAppUserModelId('com.octocoder.app')
 
 const DEFAULT_SETTINGS: Settings = {
-  baseUrl: 'http://192.168.0.190:8000/v1',
-  apiKey: '',
-  model: 'Qwen3.5-9B-UD-Q4_K_XL',
+  servers: [{ id: 'local', name: 'Local server', baseUrl: 'http://192.168.0.190:8000/v1', apiKey: '', model: 'Qwen4' }],
+  defaultServerId: 'local',
   temperature: 0.7,
   maxAgentsPerModel: 0,
   modelAgentLimits: {},
@@ -75,6 +74,13 @@ const DEFAULT_SETTINGS: Settings = {
   claudePath: '',
   autoUpdate: true,
   setupComplete: false
+}
+
+/** Settings saved before there could be several model servers. */
+interface LegacyServerSettings {
+  baseUrl?: string
+  apiKey?: string
+  model?: string
 }
 
 let mainWindow: BrowserWindow | null = null
@@ -248,7 +254,9 @@ function registerIpc(): void {
     return engine.meta(empty ?? store.create({ agentId: agent }))
   })
   ipcMain.handle('chats:set-agent', (_e, chatId: string, agentId: string) => engine.setAgent(chatId, agentId))
-  ipcMain.handle('chats:set-model', (_e, chatId: string, harness?: AgentHarness, model?: string) => engine.setModel(chatId, harness, model))
+  ipcMain.handle('chats:set-model', (_e, chatId: string, harness?: AgentHarness, model?: string, server?: string) =>
+    engine.setModel(chatId, harness, model, server)
+  )
   ipcMain.handle('chats:set-effort', (_e, chatId: string, effort?: ThinkingEffort) => engine.setEffort(chatId, effort))
   ipcMain.handle('chats:delete', (_e, id: string) => {
     const stopTree = (chatId: string) => {
@@ -465,16 +473,32 @@ app.whenReady().then(() => {
   })
   const userData = app.getPath('userData')
   const settingsFile = path.join(userData, 'settings.json')
-  // Installs from before the welcome screen are already set up; only a first run shows it.
-  const upgrading = (() => {
+  const saved = (() => {
     try {
-      return (JSON.parse(fs.readFileSync(settingsFile, 'utf8')) as Partial<Settings>).setupComplete === undefined
+      return JSON.parse(fs.readFileSync(settingsFile, 'utf8')) as Partial<Settings> & LegacyServerSettings
     } catch {
-      return false // no settings yet: a first run
+      return undefined // no settings yet: a first run
     }
   })()
   settings = new SettingsStore(settingsFile, DEFAULT_SETTINGS)
-  if (upgrading) settings.set({ setupComplete: true })
+  // Installs from before the welcome screen are already set up; only a first run shows it.
+  if (saved && saved.setupComplete === undefined) settings.set({ setupComplete: true })
+  // Before there could be several servers, settings held one connection: it becomes the first server.
+  if (saved && !saved.servers && (saved.baseUrl !== undefined || saved.model !== undefined)) {
+    const [fallback] = DEFAULT_SETTINGS.servers
+    settings.set({
+      servers: [
+        {
+          ...fallback,
+          baseUrl: saved.baseUrl ?? fallback.baseUrl,
+          apiKey: saved.apiKey ?? '',
+          model: saved.model ?? fallback.model
+        }
+      ],
+      defaultServerId: fallback.id
+    })
+  }
+  if (saved && 'baseUrl' in saved) settings.set({ baseUrl: undefined, apiKey: undefined, model: undefined } as Partial<Settings>) // dropped when serialized
   // The global system prompt moved into the agents; maxToolRounds became the budget.
   settings.set({ systemPrompt: undefined, maxToolRounds: undefined } as Partial<Settings>)
   // Settings saved before the budget had four fields (or none) get the defaults for the rest.

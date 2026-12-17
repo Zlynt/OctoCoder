@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Bot, Brain, Check, Download, FolderOpen, MessageSquarePlus, Plus, Star, Trash2, Upload } from 'lucide-react'
-import type { AgentDefinition, AgentsState, Settings, ToolApprovalMode, ToolInfo } from '@shared/types'
+import { resolveServer, type AgentDefinition, type AgentsState, type Settings, type ToolApprovalMode, type ToolInfo } from '@shared/types'
 import { BudgetFields } from '@/components/BudgetFields'
+import { ModelInput } from '@/components/ModelInput'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -18,6 +19,7 @@ import {
   type ThinkingEffort
 } from '@shared/types'
 import { cn } from '@/lib/utils'
+import { useServerModels } from '@/lib/servers'
 import { EFFORT_NAMES, N_, t, useI18n } from '@/lib/i18n'
 
 interface Props {
@@ -208,6 +210,20 @@ function AgentEditor({
     setDraft((d) => ({ ...d, [key]: value }))
   }
   const dirty = JSON.stringify(draft) !== JSON.stringify(agent)
+  // Where the agent runs: "claude-code", "server:<id>", or "default" (whatever the default server is).
+  const runsOn = draft.harness === 'claude-code' ? 'claude-code' : draft.server ? `server:${draft.server}` : 'default'
+  const setRunsOn = (value: string) => {
+    setSaved(false)
+    setDraft((d) => ({
+      ...d,
+      harness: value === 'claude-code' ? 'claude-code' : undefined,
+      server: value.startsWith('server:') ? value.slice('server:'.length) : undefined,
+      // A model belongs to where it runs.
+      model: (value === 'claude-code') === (d.harness === 'claude-code') ? d.model : undefined
+    }))
+  }
+  const server = draft.harness === 'claude-code' ? undefined : resolveServer(settings, draft.server)
+  const serverModels = useServerModels(server)
 
   const save = async () => {
     setError('')
@@ -292,16 +308,22 @@ function AgentEditor({
             onChange={(e) => set('description', e.target.value)}
           />
         </Field>
-        <Field label={t('Harness')}>
-          <Select
-            value={draft.harness ?? 'openai'}
-            onValueChange={(v) => set('harness', v === 'claude-code' ? 'claude-code' : undefined)}
-          >
+        <Field label={t('Runs on')}>
+          <Select value={runsOn} onValueChange={setRunsOn}>
             <SelectTrigger className="w-full">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="openai">{t('OpenAI-compatible server')}</SelectItem>
+              <SelectItem value="default">{t('Default server ({name})', { name: resolveServer(settings)?.name ?? '—' })}</SelectItem>
+              {settings.servers.map((s) => (
+                <SelectItem key={s.id} value={`server:${s.id}`}>
+                  {s.name}
+                </SelectItem>
+              ))}
+              {/* A server the agent file names that is gone: it runs on the default one meanwhile. */}
+              {draft.server && !settings.servers.some((s) => s.id === draft.server) && (
+                <SelectItem value={`server:${draft.server}`}>{t('{id} (not found: uses the default server)', { id: draft.server })}</SelectItem>
+              )}
               <SelectItem value="claude-code">Claude Code</SelectItem>
             </SelectContent>
           </Select>
@@ -352,10 +374,11 @@ function AgentEditor({
               </SelectContent>
             </Select>
           ) : (
-            <Input
+            <ModelInput
               value={draft.model ?? ''}
-              placeholder={t('Default ({value})', { value: settings.model })}
-              onChange={(e) => set('model', e.target.value)}
+              models={serverModels}
+              placeholder={t('Default ({value})', { value: server?.model || '—' })}
+              onChange={(v) => set('model', v)}
             />
           )}
         </Field>

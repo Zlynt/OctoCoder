@@ -379,6 +379,9 @@ function PromptBar({ progress }: { progress: PromptProgress }) {
   )
 }
 
+/** "model (server)" when there are several servers, else the model. */
+const waitLabel = (w: ModelWait) => (w.server ? `${w.model} (${w.server})` : w.model)
+
 /** The logo octopus swimming through a stream of scrolling code, talking through a balloon. */
 function OctoSwim({ progress, wait }: { progress?: PromptProgress; wait?: ModelWait }) {
   const { t, tn } = useI18n()
@@ -411,10 +414,10 @@ function OctoSwim({ progress, wait }: { progress?: PromptProgress; wait?: ModelW
     {wait && (
       <p className="flex w-72 items-center justify-center gap-1.5 text-xs text-muted-foreground" role="status">
         <Hourglass className="size-3.5 shrink-0 animate-pulse" />
-        <span className="min-w-0 truncate" title={wait.model}>
+        <span className="min-w-0 truncate" title={wait.server ? `${wait.model} · ${wait.server}` : wait.model}>
           {wait.ahead > 0
-            ? tn(wait.ahead, 'Waiting for {model}: {n} request ahead', 'Waiting for {model}: {n} requests ahead', { model: wait.model })
-            : t('Waiting for {model}: next in line', { model: wait.model })}
+            ? tn(wait.ahead, 'Waiting for {model}: {n} request ahead', 'Waiting for {model}: {n} requests ahead', { model: waitLabel(wait) })
+            : t('Waiting for {model}: next in line', { model: waitLabel(wait) })}
         </span>
       </p>
     )}

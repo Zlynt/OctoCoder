@@ -5,6 +5,7 @@
 //   name: QA
 //   description: Tests code changes...
 //   model: optional-model-override
+//   server: local                 # model server id from Settings → Servers (default: the default server)
 //   temperature: 0.2
 //   workspace: /optional/workspace/override
 //   budget:                       # limits for one reply (omit a line to use the default from Settings; 0 = unlimited)
@@ -115,6 +116,7 @@ function parseAgent(id: string, text: string): AgentDefinition {
     description: typeof front.description === 'string' ? front.description.trim() : '',
     systemPrompt: body,
     model: typeof front.model === 'string' && front.model.trim() ? front.model.trim() : undefined,
+    server: typeof front.server === 'string' && front.server.trim() ? front.server.trim() : undefined,
     temperature: num(front.temperature, 'temperature'),
     workspaceDir: typeof front.workspace === 'string' && front.workspace.trim() ? front.workspace.trim() : undefined,
     budget: parseBudget(front),
@@ -134,6 +136,7 @@ function parseAgent(id: string, text: string): AgentDefinition {
 function serializeAgent(agent: AgentDefinition): string {
   const front: Record<string, unknown> = { name: agent.name, description: agent.description }
   if (agent.model) front.model = agent.model
+  if (agent.server && agent.harness !== 'claude-code') front.server = agent.server
   if (agent.temperature !== undefined) front.temperature = agent.temperature
   if (agent.workspaceDir) front.workspace = agent.workspaceDir
   if (agent.budget && Object.keys(agent.budget).length) front.budget = agent.budget

@@ -4,6 +4,8 @@ import type { AgentDefinition, McpState, Settings, ToolInfo } from '@shared/type
 import { McpPanel } from '@/components/McpPanel'
 import { BudgetFields } from '@/components/BudgetFields'
 import { ModelLimits } from '@/components/ModelLimits'
+import { ServersPanel } from '@/components/ServersPanel'
+import { finalizeServers } from '@/lib/servers'
 import { UpdateSettings } from '@/components/Updates'
 import { Button } from '@/components/ui/button'
 import {
@@ -22,7 +24,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cleanIpcError, parseMcpToolName, useToolsState } from '@/lib/mcp'
 import { LANGUAGES, useI18n, type LangChoice } from '@/lib/i18n'
 
-export type SettingsTab = 'general' | 'tools' | 'mcp' | 'updates'
+export type SettingsTab = 'general' | 'servers' | 'tools' | 'mcp' | 'updates'
 
 interface Props {
   open: boolean
@@ -42,22 +44,16 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
   const toolsState = useToolsState(mcpState)
   const tools = toolsState?.tools ?? []
   const [toolsError, setToolsError] = useState('')
+  /** Every model the servers list, suggested for the per-model limits. */
   const [models, setModels] = useState<string[]>([])
-  const [modelError, setModelError] = useState('')
-  const [loadingModels, setLoadingModels] = useState(false)
 
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((d) => ({ ...d, [key]: value }))
 
-  const refreshModels = async (connection = draft) => {
-    setLoadingModels(true)
-    setModelError('')
-    try {
-      setModels(await window.octo.listModels({ baseUrl: connection.baseUrl, apiKey: connection.apiKey }))
-    } catch (err) {
-      setModelError(cleanIpcError(err))
-    } finally {
-      setLoadingModels(false)
-    }
+  const refreshModels = async (servers = draft.servers) => {
+    const lists = await Promise.all(
+      servers.map((s) => window.octo.listModels({ baseUrl: s.baseUrl, apiKey: s.apiKey }).catch(() => [] as string[]))
+    )
+    setModels([...new Set(lists.flat())])
   }
 
   useEffect(() => {
@@ -66,7 +62,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
     // Re-read: "Always allow" in a chat can change tool permissions in the background.
     void window.octo.getSettings().then((fresh) => {
       setDraft(fresh)
-      void refreshModels(fresh)
+      void refreshModels(fresh.servers)
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
@@ -86,12 +82,13 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
       <DialogContent className="flex max-h-[88vh] flex-col sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{t('Settings')}</DialogTitle>
-          <DialogDescription>{t('Model server, tools and MCP servers.')}</DialogDescription>
+          <DialogDescription>{t('Model servers, tools and MCP servers.')}</DialogDescription>
         </DialogHeader>
 
         <Tabs value={tab} onValueChange={(v) => onTabChange(v as SettingsTab)} className="min-h-0 flex-1">
           <TabsList>
             <TabsTrigger value="general">{t('General')}</TabsTrigger>
+            <TabsTrigger value="servers">{t('Servers')}</TabsTrigger>
             <TabsTrigger value="tools">{t('Tools')}</TabsTrigger>
             <TabsTrigger value="mcp">{t('MCP servers')}</TabsTrigger>
             <TabsTrigger value="updates">{t('Updates')}</TabsTrigger>
@@ -114,37 +111,6 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
                       ))}
                     </SelectContent>
                   </Select>
-                </Field>
-                <Field label="Base URL" className="sm:col-span-2">
-                  <Input value={draft.baseUrl} onChange={(e) => set('baseUrl', e.target.value)} />
-                </Field>
-                <Field label={t('Model')}>
-                  <div className="flex gap-2">
-                    <Input list="model-options" value={draft.model} onChange={(e) => set('model', e.target.value)} />
-                    <datalist id="model-options">
-                      {models.map((m) => (
-                        <option key={m} value={m} />
-                      ))}
-                    </datalist>
-                    <Button
-                      variant="outline"
-                      size="icon"
-                      onClick={() => void refreshModels()}
-                      title={t('Fetch models from the server')}
-                    >
-                      <RefreshCw className={loadingModels ? 'animate-spin' : ''} />
-                    </Button>
-                  </div>
-                  {modelError ? (
-                    <p className="text-xs text-red-500">{modelError}</p>
-                  ) : (
-                    models.length > 0 && (
-                      <p className="text-xs text-muted-foreground">{t('Available: {models}', { models: models.join(', ') })}</p>
-                    )
-                  )}
-                </Field>
-                <Field label={t('API key (optional)')}>
-                  <Input type="password" value={draft.apiKey} onChange={(e) => set('apiKey', e.target.value)} />
                 </Field>
                 <Field label={t('Temperature')}>
                   <Input
@@ -270,6 +236,14 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
 
             </TabsContent>
 
+            <TabsContent value="servers">
+              <ServersPanel
+                servers={draft.servers}
+                defaultServerId={draft.defaultServerId}
+                onChange={(servers, defaultServerId) => setDraft((d) => ({ ...d, servers, defaultServerId }))}
+              />
+            </TabsContent>
+
             <TabsContent value="tools" className="space-y-4">
               <div className="flex items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2">
                 <div className="min-w-0 flex-1">
@@ -369,7 +343,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
           </Button>
           <Button
             onClick={async () => {
-              await onSave(draft)
+              await onSave({ ...draft, ...finalizeServers(draft.servers, draft.defaultServerId) })
               onOpenChange(false)
             }}
           >
