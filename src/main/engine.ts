@@ -8,7 +8,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { activeHistory, contextTokens, estimateTokens, IMAGE_CHARS, lastCompaction } from '@shared/tokens'
-import { streamChat, complete, isLlamaCpp, serverSupportsVision, type StreamChunk } from './llm'
+import { streamChat, complete, isLlamaCpp, requestTokensFromError, serverContextSize, serverSupportsVision, type StreamChunk } from './llm'
 import { CheckpointManager } from './checkpoints'
 import { ModelGate, modelLimit } from './modelGate'
 import { callSignature, looksUnfinished, resolveBudget, RunGuard, type LoopVerdict } from './loopGuard'
@@ -61,6 +61,8 @@ const MAX_MALFORMED_STEPS = 3
 const MAX_AUTO_COMPACTIONS = 3
 /** When the history is too big even to summarize, tool results are cut to this many characters for the summary. */
 const SUMMARY_TOOL_CHARS = 2000
+/** Times a summarizing request is made smaller after the server says it is too big. */
+const MAX_SUMMARY_LEVEL = 2
 
 /** Tools that never change anything, whether or not they say so (older copies of the default tools do not). */
 const BUILTIN_READ_ONLY = new Set(['get_current_time', 'calculate', 'fetch_url', 'list_directory', 'read_file', 'read_pdf', 'grep', 'glob'])
@@ -629,20 +631,23 @@ export class ChatEngine {
       }
       if (halted) return
 
-      // Nearly full: replace the history with a summary before the next request.
-      if (!wrapUp && autoCompactions < MAX_AUTO_COMPACTIONS && needsCompaction(chat, settings)) {
+      // Re-read every step: the user may switch servers or edit them while the agent works. Before
+      // the reply is added, so a missing server does not leave it "streaming".
+      const server = this.serverFor(chat, agent)
+      const window = await contextWindowFor(settings, server)
+
+      // Nearly full: replace the history with a summary before the next request, while there is still
+      // room for the summarizing request.
+      if (!wrapUp && autoCompactions < MAX_AUTO_COMPACTIONS && needsCompaction(chat, settings, window)) {
         autoCompactions++
         const result = await this.summarize(chat, signal, { auto: true })
         if (signal.aborted) return
         if (result.status !== 'done') autoCompactions = MAX_AUTO_COMPACTIONS // the request may still fit; do not keep trying
       }
 
-      // Re-read every step: the user may switch servers or edit them while the agent works. Before
-      // the reply is added, so a missing server does not leave it "streaming".
-      const server = this.serverFor(chat, agent)
       // Re-read every step: tool settings and MCP connections can change mid-conversation. Too many MCP
       // definitions for the context: only the ones tool_search loaded are defined (see toolSearch.ts).
-      const { tools, callable } = deferTools(this.toolsForAgent(agent, chain), settings, chat.messages)
+      const { tools, callable } = deferTools(this.toolsForAgent(agent, chain), window, chat.messages)
       const assistant: AssistantMessage = {
         id: uid(),
         role: 'assistant',
@@ -1622,15 +1627,34 @@ export class ChatEngine {
     prompt: string,
     signal: AbortSignal
   ): Promise<string> {
-    const { tools } = deferTools(this.toolsForAgent(agent, this.chains.get(chat.id) ?? [agent.id]), settings, chat.messages)
     const memory = agent.memory === false ? '' : formatMemory(this.deps.memory.read(agent.id), true)
     const server = this.serverFor(chat, agent)
+    let window = await contextWindowFor(settings, server)
+    const { tools } = deferTools(this.toolsForAgent(agent, this.chains.get(chat.id) ?? [agent.id]), window, chat.messages)
     const model = this.serverModel(chat, agent, server)
     const hasPictures = activeHistory(chat.messages).some((m) => (m.role === 'user' || m.role === 'tool') && !!m.images?.length)
     const sendImages = !hasPictures || (await serverSupportsVision(server)) !== false
 
-    const request = async (trim: boolean): Promise<string> => {
-      const messages = buildApiMessages(chat, agent, settings, memory, this.deps.images, sendImages && !trim, trim ? SUMMARY_TOOL_CHARS : 0)
+    const llamaCpp = await isLlamaCpp(server)
+    /** Real tokens per estimated token, learned when the server rejects a request as too big. */
+    let factor = 1
+    let lastEstimate = 0
+    /** The level of the request last sent (level 0 may have been sent as level 1). */
+    let sentLevel = 0
+
+    /**
+     * Level 0 is the same request as a reply (the server can reuse its prompt cache). Higher levels make
+     * it fit: no tool definitions or images, tool results cut short, and, when the context window is
+     * known, the oldest messages left out until the rest fits with room for the summary.
+     */
+    const build = (level: number): Record<string, unknown> => {
+      const reduced = level > 0
+      const messages = buildApiMessages(chat, agent, settings, memory, this.deps.images, sendImages && !reduced, reduced ? SUMMARY_TOOL_CHARS : 0)
+      if (reduced && window > 0) {
+        const keep = (messages[0]?.role === 'system' ? 1 : 0) + (lastCompaction(chat.messages) !== -1 ? 1 : 0)
+        const budget = ((window - reserveTokens(window)) * (level >= 2 ? 0.6 : 0.9)) / factor - estimateTokens(prompt)
+        fitMessages(messages, budget, keep)
+      }
       messages.push({ role: 'user', content: prompt })
       const body: Record<string, unknown> = {
         model,
@@ -1641,12 +1665,24 @@ export class ChatEngine {
       // Think as hard as for a reply in this chat (see agentLoop).
       const effort = chat.effort ?? agent.effort
       if (effort) body.reasoning_effort = effort === 'xhigh' || effort === 'max' ? 'high' : effort
-      if (await isLlamaCpp(server)) body.return_progress = true
+      if (llamaCpp) body.return_progress = true
       // Same tool definitions as a normal request (they are part of the cached prompt), but none may be called.
-      if (tools.length) {
+      if (!reduced && tools.length) {
         body.tools = tools.map(toOpenAI)
         body.tool_choice = 'none'
       }
+      return body
+    }
+
+    const request = async (level: number): Promise<string> => {
+      let body = build(level)
+      // Would not leave room for the summary: go straight to a request that fits.
+      sentLevel = level
+      if (level === 0 && window > 0 && estimateRequestTokens(body) * factor > window - reserveTokens(window)) {
+        body = build(1)
+        sentLevel = 1
+      }
+      lastEstimate = estimateRequestTokens(body)
       let content = ''
       let reasoning = ''
       let usage: CompactionMessage['usage']
@@ -1672,13 +1708,19 @@ export class ChatEngine {
       return reasoning
     }
 
-    for (let attempt = 0, trim = false; ; attempt++) {
+    for (let attempt = 0, level = 0; ; attempt++) {
       try {
-        return await this.withModelSlot(chat, msg.id, server, model, signal, () => request(trim))
+        return await this.withModelSlot(chat, msg.id, server, model, signal, () => request(level))
       } catch (err) {
-        if (signal.aborted || attempt >= MAX_NETWORK_RETRIES) throw err
-        if (!trim && isContextOverflow(err)) trim = true
-        else if (!isTransient(err)) throw err
+        if (signal.aborted) throw err
+        if (isContextOverflow(err) && sentLevel < MAX_SUMMARY_LEVEL) {
+          level = sentLevel + 1
+          // The server counts more tokens than the estimate: scale the next budget by as much.
+          const real = requestTokensFromError(describeError(err))
+          if (real && lastEstimate) factor = Math.max(factor, (real / lastEstimate) * 1.05)
+          // The window may only now be known (from this error).
+          if (window <= 0) window = await contextWindowFor(settings, server)
+        } else if (attempt >= MAX_NETWORK_RETRIES || !isTransient(err)) throw err
         msg.content = ''
         msg.reasoning = ''
         this.changed(chat, msg)
@@ -1807,11 +1849,51 @@ function canCompact(messages: Message[]): boolean {
   return activeHistory(messages).some((m) => m.role === 'assistant' && m.status !== 'streaming' && (!!m.content.trim() || !!m.tool_calls?.length))
 }
 
-/** Whether the context has reached the automatic compaction threshold. */
-function needsCompaction(chat: Chat, settings: Settings): boolean {
+/**
+ * The context window to plan for: the setting, or what the server says it enforces (llama.cpp's /props, or
+ * an earlier overflow error), whichever is smaller. 0 = unknown.
+ */
+async function contextWindowFor(settings: Settings, server: { baseUrl: string; apiKey?: string }): Promise<number> {
+  const detected = (await serverContextSize(server)) ?? 0
+  const set = settings.contextWindow > 0 ? settings.contextWindow : 0
+  return set && detected ? Math.min(set, detected) : set || detected
+}
+
+/** Room kept free for the reply, and for the summary when compacting: 15% of the window, 2k to 32k tokens. */
+function reserveTokens(window: number): number {
+  return Math.min(32_000, Math.max(2048, Math.round(window * 0.15)))
+}
+
+/**
+ * Whether to compact before the next request: at the automatic compaction percentage, and in any case
+ * once the context reaches the window minus the reserve (else the summarizing request would not fit).
+ */
+function needsCompaction(chat: Chat, settings: Settings, window: number): boolean {
+  if (window <= 0 || !canCompact(chat.messages)) return false
   const percent = Math.min(100, settings.autoCompact ?? 0)
-  if (percent <= 0 || settings.contextWindow <= 0 || !canCompact(chat.messages)) return false
-  return contextTokens(chat.messages).tokens >= (settings.contextWindow * percent) / 100
+  const limit = window - reserveTokens(window)
+  const at = percent > 0 ? Math.min(limit, (window * percent) / 100) : limit
+  return contextTokens(chat.messages).tokens >= at
+}
+
+/**
+ * Leaves out the oldest messages (after the first `keep`) until the estimate fits in `budget` tokens, and
+ * says so in their place. Never starts on a tool result whose call was left out; the last message stays.
+ */
+function fitMessages(messages: Record<string, unknown>[], budget: number, keep: number): void {
+  const size = (m: Record<string, unknown>) => estimateTokens(JSON.stringify(m))
+  let total = messages.reduce((n, m) => n + size(m), 0)
+  let dropped = 0
+  while (messages.length - keep > 1 && (total > budget || messages[keep].role === 'tool')) {
+    total -= size(messages[keep])
+    messages.splice(keep, 1)
+    dropped++
+  }
+  if (dropped)
+    messages.splice(keep, 0, {
+      role: 'user',
+      content: `[OctoCoder] The ${dropped} oldest messages of this conversation were left out of this request to fit the model's context. Summarize what is shown.`
+    })
 }
 
 /** The request for a summary that replaces the conversation so far. */
