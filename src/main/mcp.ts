@@ -9,6 +9,8 @@ import {
   type ContentBlock,
   type Tool as McpTool
 } from '@modelcontextprotocol/client'
+import os from 'node:os'
+import path from 'node:path'
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/client/stdio'
 import type { McpServerConfig, McpServerStatus } from '@shared/types'
 import { loadShellPath } from './shellPath'
@@ -164,6 +166,25 @@ function cleanSubschema(schema: unknown): unknown {
   }
 
   return out
+}
+
+/** Where mcp-remote keeps OctoCoder's OAuth registrations and tokens (instead of the shared ~/.mcp-auth). */
+const MCP_REMOTE_AUTH_DIR = path.join(os.homedir(), '.octocoder', 'mcp-remote-auth')
+
+/**
+ * mcp-remote (a stdio proxy to a remote server) signs in to OAuth as "MCP CLI Proxy" by default, and reuses
+ * any registration saved in ~/.mcp-auth (shared with other apps) under that name. Unless the config sets
+ * them itself, tell it to register as OctoCoder and to keep its sign-ins in OctoCoder's own folder.
+ */
+function mcpRemoteLaunch(config: McpServerConfig): { args: string[]; env: Record<string, string> } {
+  const args = config.args ?? []
+  const env = { ...config.env }
+  if (!args.some((a) => /(^|[/@])mcp-remote(@[^/]*)?$/.test(a))) return { args, env }
+  const extra = args.includes('--static-oauth-client-metadata')
+    ? []
+    : ['--static-oauth-client-metadata', JSON.stringify({ client_name: 'OctoCoder' })]
+  if (!env.MCP_REMOTE_CONFIG_DIR) env.MCP_REMOTE_CONFIG_DIR = MCP_REMOTE_AUTH_DIR
+  return { args: [...args, ...extra], env }
 }
 
 export class McpManager {
@@ -424,10 +445,11 @@ export class McpManager {
 
     if (!config.command) throw new Error('Missing "command" (stdio) or "url" (HTTP)')
     await loadShellPath()
+    const launch = mcpRemoteLaunch(config)
     const transport = new StdioClientTransport({
       command: config.command,
-      args: config.args ?? [],
-      env: { ...getDefaultEnvironment(), PATH: process.env.PATH ?? '', ...config.env },
+      args: launch.args,
+      env: { ...getDefaultEnvironment(), PATH: process.env.PATH ?? '', ...launch.env },
       cwd: config.cwd,
       stderr: 'pipe'
     })
