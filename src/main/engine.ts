@@ -18,6 +18,7 @@ import { PERMISSION_SERVER_NAME, registerPermissionHandler, type ExtraTools, typ
 import { blockImages, blockText, streamClaudeCode, type ClaudeBlock } from './claudeCode'
 import { expandHome, resolvePath, splitToolOutput, toOpenAI, toolPermission, truncate, type Tool, type ToolContext } from './tools'
 import { ChatStore, DEFAULT_TITLE, uid } from './store'
+import { deferTools } from './toolSearch'
 import { ImageStore } from './images'
 import { formatAgentsMd, readAgentsMd } from './agentsMd'
 import type {
@@ -639,8 +640,9 @@ export class ChatEngine {
       // Re-read every step: the user may switch servers or edit them while the agent works. Before
       // the reply is added, so a missing server does not leave it "streaming".
       const server = this.serverFor(chat, agent)
-      // Re-read every step: tool settings and MCP connections can change mid-conversation.
-      const tools = this.toolsForAgent(agent, chain)
+      // Re-read every step: tool settings and MCP connections can change mid-conversation. Too many MCP
+      // definitions for the context: only the ones tool_search loaded are defined (see toolSearch.ts).
+      const { tools, callable } = deferTools(this.toolsForAgent(agent, chain), settings, chat.messages)
       const assistant: AssistantMessage = {
         id: uid(),
         role: 'assistant',
@@ -805,7 +807,7 @@ export class ChatEngine {
       usedTools = true
       guard.toolCalls += results.length
 
-      const outcomes = await this.runBatch(chat, results, tools, signal, guard, step.finish === 'length')
+      const outcomes = await this.runBatch(chat, results, callable, signal, guard, step.finish === 'length')
       if (signal.aborted) return
 
       malformedSteps = outcomes.every((o) => o.bad) ? malformedSteps + 1 : 0
@@ -1620,7 +1622,7 @@ export class ChatEngine {
     prompt: string,
     signal: AbortSignal
   ): Promise<string> {
-    const tools = this.toolsForAgent(agent, this.chains.get(chat.id) ?? [agent.id])
+    const { tools } = deferTools(this.toolsForAgent(agent, this.chains.get(chat.id) ?? [agent.id]), settings, chat.messages)
     const memory = agent.memory === false ? '' : formatMemory(this.deps.memory.read(agent.id), true)
     const server = this.serverFor(chat, agent)
     const model = this.serverModel(chat, agent, server)

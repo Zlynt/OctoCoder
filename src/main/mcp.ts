@@ -96,9 +96,74 @@ function formatContent(result: CallToolResult): { text: string; images: ToolImag
 
 /** Drop JSON-schema keys that some local model servers fail to turn into a grammar. */
 function cleanSchema(schema: unknown): Record<string, unknown> {
-  if (!schema || typeof schema !== 'object') return { type: 'object', properties: {} }
-  const { $schema: _s, $id: _id, ...rest } = schema as Record<string, unknown>
-  return { type: 'object', properties: {}, ...rest }
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return { type: 'object', properties: {} }
+  return { type: 'object', properties: {}, ...(cleanSubschema(schema) as Record<string, unknown>) }
+}
+
+/** Keywords whose value is a map of name → subschema. */
+const SCHEMA_MAPS = ['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas']
+/** Keywords whose value is a list of subschemas. */
+const SCHEMA_LISTS = ['anyOf', 'oneOf', 'allOf', 'prefixItems']
+/** Keywords whose value is one subschema (`items` may also be a draft-04 tuple list). */
+const SCHEMA_SINGLES = [
+  'items',
+  'additionalItems',
+  'contains',
+  'not',
+  'if',
+  'then',
+  'else',
+  'propertyNames',
+  'unevaluatedItems'
+]
+
+/**
+ * Removes boolean subschemas (`true` / `false`), which servers such as llama.cpp reject
+ * ("false schema is not supported"). `true` becomes `{}`; a `false` that only forbids something
+ * (an extra item, a property, a union branch) is dropped, which loosens the schema slightly.
+ * `additionalProperties` / `unevaluatedProperties` keep their booleans: those are widely supported.
+ */
+function cleanSubschema(schema: unknown): unknown {
+  if (schema === true) return {}
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return schema
+  const { $schema: _s, $id: _id, ...out } = schema as Record<string, unknown>
+
+  for (const key of SCHEMA_MAPS) {
+    const map = out[key]
+    if (!map || typeof map !== 'object' || Array.isArray(map)) continue
+    const cleaned: Record<string, unknown> = {}
+    for (const [name, sub] of Object.entries(map)) {
+      if (sub !== false) cleaned[name] = cleanSubschema(sub)
+    }
+    out[key] = cleaned
+  }
+
+  for (const key of SCHEMA_LISTS) {
+    const list = out[key]
+    if (!Array.isArray(list)) continue
+    // prefixItems is positional, so a `false` there becomes `{}` rather than shifting the rest.
+    const cleaned =
+      key === 'prefixItems'
+        ? list.map((s) => cleanSubschema(s === false ? {} : s))
+        : list.filter((s) => s !== false).map(cleanSubschema)
+    if (cleaned.length) out[key] = cleaned
+    else delete out[key]
+  }
+
+  for (const key of SCHEMA_SINGLES) {
+    if (!(key in out)) continue
+    const sub = out[key]
+    if (sub === false) delete out[key]
+    else if (Array.isArray(sub)) out[key] = sub.map((s) => cleanSubschema(s === false ? {} : s))
+    else out[key] = cleanSubschema(sub)
+  }
+
+  for (const key of ['additionalProperties', 'unevaluatedProperties']) {
+    const sub = out[key]
+    if (sub && typeof sub === 'object') out[key] = cleanSubschema(sub)
+  }
+
+  return out
 }
 
 export class McpManager {

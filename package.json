@@ -1,8 +1,8 @@
 {
   "name": "octocoder",
   "productName": "OctoCoder",
-  "version": "2026.12.17.4",
-  "description": "Desktop app where AI agents work together, on a local OpenAI-compatible model",
+  "version": "2026.12.18.1",
+  "description": "Desktop app where AI agents work together",
   "author": {
     "name": "Ivan Teixeira",
     "email": "contact@ivanft.com"
