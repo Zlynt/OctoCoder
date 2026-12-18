@@ -37,7 +37,21 @@ function headers(apiKey?: string): Record<string, string> {
   return h
 }
 
-async function errorFromResponse(res: Response): Promise<Error> {
+/** Context sizes servers revealed in their errors, by base URL (most reliable: what the server enforces). */
+const learnedContext = new Map<string, number>()
+
+/** How servers state their context size when a request is too big (llama.cpp, vLLM / OpenAI). */
+const CONTEXT_SIZE_IN_ERROR = /available context size \((\d+) tokens\)|maximum context length is (\d+)/i
+/** The size of the rejected request, when the server says it (llama.cpp). */
+const REQUEST_SIZE_IN_ERROR = /request \((\d+) tokens\)/i
+
+/** The prompt size a server reported for a rejected request, from its error message. */
+export function requestTokensFromError(message: string): number | undefined {
+  const m = REQUEST_SIZE_IN_ERROR.exec(message)
+  return m ? Number(m[1]) : undefined
+}
+
+async function errorFromResponse(res: Response, baseUrl: string): Promise<Error> {
   let detail = ''
   try {
     detail = await res.text()
@@ -46,6 +60,8 @@ async function errorFromResponse(res: Response): Promise<Error> {
   } catch {
     // keep the raw text
   }
+  const size = CONTEXT_SIZE_IN_ERROR.exec(detail)
+  if (size) learnedContext.set(baseUrl, Number(size[1] ?? size[2]))
   return new Error(`Model server returned HTTP ${res.status}${detail ? `: ${detail}` : ''}`)
 }
 
@@ -59,7 +75,7 @@ export async function* streamChat(
     body: JSON.stringify({ ...opts.body, stream: true }),
     signal: opts.signal
   })
-  if (!res.ok || !res.body) throw await errorFromResponse(res)
+  if (!res.ok || !res.body) throw await errorFromResponse(res, opts.baseUrl)
 
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
@@ -98,7 +114,7 @@ export async function complete(
     body: JSON.stringify({ ...opts.body, stream: false }),
     signal: opts.signal
   })
-  if (!res.ok) throw await errorFromResponse(res)
+  if (!res.ok) throw await errorFromResponse(res, opts.baseUrl)
   return (await res.json()) as { choices?: Array<{ message?: { content?: string | null } }> }
 }
 
@@ -106,6 +122,8 @@ interface ServerInfo {
   /** The server is llama.cpp's llama-server (it answers /props). */
   llamaCpp: boolean
   vision: boolean | undefined
+  /** Context size per request slot (llama.cpp's n_ctx), if the server says. */
+  contextSize: number | undefined
 }
 
 const infoCache = new Map<string, { at: number; info: ServerInfo }>()
@@ -114,17 +132,24 @@ const infoCache = new Map<string, { at: number; info: ServerInfo }>()
 async function serverInfo(opts: ConnectionOptions): Promise<ServerInfo> {
   const hit = infoCache.get(opts.baseUrl)
   if (hit && Date.now() - hit.at < 30_000) return hit.info
-  const info: ServerInfo = { llamaCpp: false, vision: undefined }
+  const info: ServerInfo = { llamaCpp: false, vision: undefined, contextSize: undefined }
   try {
     const res = await fetch(opts.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '') + '/props', {
       headers: headers(opts.apiKey),
       signal: AbortSignal.timeout(3000)
     })
     if (res.ok) {
-      const props = (await res.json()) as { modalities?: { vision?: unknown }; default_generation_settings?: unknown; build_info?: unknown }
+      const props = (await res.json()) as {
+        modalities?: { vision?: unknown }
+        default_generation_settings?: { n_ctx?: unknown }
+        n_ctx?: unknown
+        build_info?: unknown
+      }
       info.llamaCpp = !!props && typeof props === 'object' && ('default_generation_settings' in props || 'build_info' in props)
       const v = props.modalities?.vision
       if (typeof v === 'boolean') info.vision = v
+      const nCtx = props.default_generation_settings?.n_ctx ?? props.n_ctx
+      if (typeof nCtx === 'number' && nCtx > 0) info.contextSize = nCtx
     }
   } catch {
     // not llama.cpp, or unreachable: unknown
@@ -150,12 +175,20 @@ export async function isLlamaCpp(opts: ConnectionOptions): Promise<boolean> {
   return (await serverInfo(opts)).llamaCpp
 }
 
+/**
+ * The context size the server enforces, if known: learned from an overflow error, else llama.cpp's
+ * /props. undefined for servers that do not say.
+ */
+export async function serverContextSize(opts: ConnectionOptions): Promise<number | undefined> {
+  return learnedContext.get(opts.baseUrl) ?? (await serverInfo(opts)).contextSize
+}
+
 export async function listModels(opts: ConnectionOptions): Promise<string[]> {
   const res = await fetch(endpoint(opts.baseUrl, '/models'), {
     headers: headers(opts.apiKey),
     signal: AbortSignal.timeout(8000)
   })
-  if (!res.ok) throw await errorFromResponse(res)
+  if (!res.ok) throw await errorFromResponse(res, opts.baseUrl)
   const json = (await res.json()) as { data?: Array<{ id: string }> }
   return (json.data ?? []).map((m) => m.id)
 }

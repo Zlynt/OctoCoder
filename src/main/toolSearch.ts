@@ -3,7 +3,7 @@
 // carries only their names (in the tool_search tool's description); the model calls tool_search to
 // load the ones it needs, and their full definitions are sent from the next step on.
 
-import type { Message, Settings } from '@shared/types'
+import type { Message } from '@shared/types'
 import { activeHistory, estimateTokens } from '@shared/tokens'
 import { toOpenAI, type Tool } from './tools'
 
@@ -95,9 +95,9 @@ function toolSearchTool(deferred: Tool[]): Tool {
  * The tools to define in a request (`tools`) and the tools a call may run (`callable`, which also
  * includes deferred tools, so a call to one the model has not loaded still works).
  */
-export function deferTools(all: Tool[], settings: Settings, messages: Message[]): { tools: Tool[]; callable: Tool[] } {
+export function deferTools(all: Tool[], contextWindow: number, messages: Message[]): { tools: Tool[]; callable: Tool[] } {
   const mcp = all.filter((t) => t.server)
-  const budget = settings.contextWindow > 0 ? settings.contextWindow * SHARE_OF_CONTEXT : DEFAULT_BUDGET_TOKENS
+  const budget = contextWindow > 0 ? contextWindow * SHARE_OF_CONTEXT : DEFAULT_BUDGET_TOKENS
   if (!mcp.length || definitionTokens(mcp) <= budget) return { tools: all, callable: all }
 
   const loaded = loadedNames(messages)
