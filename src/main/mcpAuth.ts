@@ -24,6 +24,7 @@ import {
   type StoredOAuthTokens
 } from '@modelcontextprotocol/client'
 import type { McpOAuthConfig, McpServerConfig } from '@shared/types'
+import { explainKeychainAccess } from './keychainNotice'
 
 const SIGN_IN_TIMEOUT = 5 * 60_000
 
@@ -75,6 +76,7 @@ export class McpAuthStore {
       const raw = fs.readFileSync(this.file)
       const data = JSON.parse(raw.toString('utf8')) as { encrypted?: string } | Record<string, AuthRecord>
       if (typeof data.encrypted === 'string') {
+        explainKeychainAccess()
         this.records = JSON.parse(safeStorage.decryptString(Buffer.from(data.encrypted, 'base64')))
       } else {
         this.records = data as Record<string, AuthRecord>
@@ -88,7 +90,10 @@ export class McpAuthStore {
 
   private write(): void {
     const json = JSON.stringify(this.records)
-    const body = safeStorage.isEncryptionAvailable()
+    // Nothing saved means nothing secret: no need for the keychain (and its password prompt).
+    const encrypt = Object.keys(this.records).length > 0 && safeStorage.isEncryptionAvailable()
+    if (encrypt) explainKeychainAccess()
+    const body = encrypt
       ? JSON.stringify({ encrypted: safeStorage.encryptString(json).toString('base64') })
       : json
     fs.mkdirSync(path.dirname(this.file), { recursive: true })
