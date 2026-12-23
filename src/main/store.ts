@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Chat, Settings } from '@shared/types'
+import { normalizeKnowledge } from '@shared/knowledge'
 
 export const DEFAULT_TITLE = 'New chat'
 
@@ -115,6 +116,7 @@ export class ChatStore {
 
 /** A crash or quit mid-run can leave unfinished messages; make the history consistent. */
 function repair(chat: Chat): void {
+  if (chat.knowledge) normalizeKnowledge(chat.knowledge)
   for (const m of chat.messages) {
     if (m.role === 'assistant' && m.status === 'streaming') {
       m.status = 'stopped'

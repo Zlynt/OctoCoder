@@ -175,7 +175,53 @@ export interface Chat {
   checkpoints?: Checkpoint[]
   /** Hidden from the chat list (shown under "Archived"). Delegated chats follow their parent. */
   archived?: boolean
+  /** Notes and knowledge graph the agent keeps for this chat only. */
+  knowledge?: ChatKnowledge
   messages: Message[]
+}
+
+export interface KnowledgeEntity {
+  name: string
+  type?: string
+  facts: string[]
+}
+
+export interface KnowledgeRelation {
+  from: string
+  relation: string
+  to: string
+}
+
+export type KnowledgeNodeKind = 'goal' | 'intent' | 'fact' | 'finding' | 'note'
+export type KnowledgeNodeState = 'open' | 'running' | 'done' | 'blocked' | 'dropped'
+export type KnowledgeRelationKind = 'spawns' | 'derived_from' | 'yields' | 'proves'
+
+/** A node of the exploration graph. goals and intents have a state; `entities` anchor it to the entity graph. */
+export interface KnowledgeNode {
+  id: number
+  kind: KnowledgeNodeKind
+  text: string
+  state?: KnowledgeNodeState
+  entities?: string[]
+  createdAt: number
+}
+
+export interface KnowledgeEdge {
+  from: number
+  rel: KnowledgeRelationKind
+  to: number
+}
+
+/**
+ * What an agent saved in one chat, as two linked graphs: an entity graph (entities + relations) and an
+ * exploration graph (typed nodes + edges, anchored to entities). No size limit.
+ */
+export interface ChatKnowledge {
+  entities: KnowledgeEntity[]
+  relations: KnowledgeRelation[]
+  nodes: KnowledgeNode[]
+  edges: KnowledgeEdge[]
+  nextId: number
 }
 
 /** The workspace's state just before the first change made while answering one user message. */
@@ -394,6 +440,8 @@ export interface AgentDefinition {
   questionTimeout?: QuestionTimeout
   /** Keep notes between conversations with the remember/forget tools (default true). */
   memory?: boolean
+  /** Keep notes and a searchable knowledge graph for each chat (default true). */
+  knowledge?: boolean
   /** Allowed tool names ("*" wildcards allowed, e.g. "mcp__github__*"). Unset = every enabled tool. */
   tools?: string[]
   /** Per-tool approval for this agent, overriding Settings → Tools: ask before every call, or run without asking. */
@@ -608,6 +656,7 @@ export type ChatEvent =
   | { chatId: string; type: 'model-wait'; messageId: string; model: string; server?: string; ahead: number | null }
   | { chatId: string; type: 'chat-updated'; meta: ChatMeta }
   | { chatId: string; type: 'checkpoint'; checkpoint: Checkpoint }
+  | { chatId: string; type: 'knowledge'; knowledge: ChatKnowledge }
 
 export interface RewindResult {
   chat: Chat

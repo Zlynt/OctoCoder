@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, Archive, Bot, CornerUpLeft, Info, Plug, X, Zap } from 'lucide-react'
+import { AlertCircle, Archive, Bot, CornerUpLeft, BookOpen, Info, Plug, X, Zap } from 'lucide-react'
 import { CLAUDE_MODELS, agentHarness, defaultHarness, resolveServer, type AgentDefinition, type AgentHarness, ApprovalDecision, type Chat, type ImageUpload, McpState, QuestionAnswer, Settings } from '@shared/types'
 import { AgentsView } from '@/components/AgentsView'
 import { AutomationsView } from '@/components/AutomationsView'
 import { Composer } from '@/components/Composer'
+import { KnowledgeDialog } from '@/components/KnowledgeDialog'
 import { MessageList } from '@/components/Messages'
 import { SettingsDialog, type SettingsTab } from '@/components/SettingsDialog'
 import { Sidebar, type View } from '@/components/Sidebar'
@@ -31,6 +32,7 @@ export default function App() {
   const store = useChatStore()
   const [settings, setSettings] = useState<Settings | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [knowledgeOpen, setKnowledgeOpen] = useState(false)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general')
   const [view, setView] = useState<View>('chat')
   const [sendError, setSendError] = useState('')
@@ -255,6 +257,20 @@ export default function App() {
               <h1 className="text-sm font-medium">{view === 'agents' ? t('Agents') : t('Automations')}</h1>
             )}
             <McpIndicator status={mcpState?.status ?? []} onClick={() => openSettings('mcp')} />
+            {view === 'chat' && active && agent?.knowledge !== false && (
+              <button
+                onClick={() => setKnowledgeOpen(true)}
+                title={t('Chat knowledge')}
+                className="no-drag flex shrink-0 items-center gap-1.5 rounded-md px-2 py-0.5 text-xs whitespace-nowrap text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <BookOpen className="size-3.5" />
+                {(() => {
+                  const k = active.knowledge
+                  const n = k ? k.nodes.length + k.entities.length : 0
+                  return n > 0 ? n : null
+                })()}
+              </button>
+            )}
             {settings && (
               view === 'chat' && active ? (
                 <ModelPicker
@@ -395,6 +411,8 @@ export default function App() {
           )}
         </main>
       </div>
+
+      <KnowledgeDialog knowledge={active?.knowledge} open={knowledgeOpen} onOpenChange={setKnowledgeOpen} />
 
       {settings && (
         <SettingsDialog

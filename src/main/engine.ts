@@ -13,6 +13,7 @@ import { CheckpointManager } from './checkpoints'
 import { ModelGate, modelLimit } from './modelGate'
 import { callSignature, looksUnfinished, resolveBudget, RunGuard, type LoopVerdict } from './loopGuard'
 import { formatMemory, MemoryStore } from './memory'
+import { addNode, addToGraph, emptyKnowledge, formatKnowledge, listNodes, nodeDetail, normalizeKnowledge, removeFromGraph, removeNode, searchKnowledge, updateNode } from '@shared/knowledge'
 import { parseToolArgs, resolveTool, validateArgs } from './toolArgs'
 import { PERMISSION_SERVER_NAME, registerPermissionHandler, type ExtraTools, type PermissionDecision, type PermissionRequest } from './permissionServer'
 import { blockImages, blockText, streamClaudeCode, type ClaudeBlock } from './claudeCode'
@@ -411,12 +412,15 @@ export class ChatEngine {
   }
 
   /** Tools an agent may use: allowed folder/MCP tools plus the agents it can delegate to. */
-  toolsForAgent(agent: AgentDefinition, chain: string[]): Tool[] {
+  toolsForAgent(agent: AgentDefinition, chain: string[], chat?: Chat): Tool[] {
     const settings = this.deps.getSettings()
     const allowed = (t: Tool) => !agent.tools || agent.tools.some((p) => matchesPattern(t.name, p))
     const tools = this.deps.getTools().filter((t) => toolPermission(settings, t).enabled && allowed(t))
     if (agent.memory !== false && agentHarness(agent, this.deps.getSettings()) === 'openai') {
       for (const t of this.memoryTools(agent)) if (!tools.some((x) => x.name === t.name)) tools.push(t)
+    }
+    if (chat && agent.knowledge !== false && agentHarness(agent, this.deps.getSettings()) === 'openai') {
+      for (const t of this.knowledgeTools(chat)) if (!tools.some((x) => x.name === t.name)) tools.push(t)
     }
     return [...tools, ...this.delegationTools(agent, chain)]
   }
@@ -437,6 +441,146 @@ export class ChatEngine {
   }
 
   // ---------------------------------------------------------------------------
+
+  /** The agent's long-term notes plus this chat's own notes and knowledge graph, for the system prompt. */
+  private memoryText(chat: Chat, agent: AgentDefinition): string {
+    return (agent.memory === false ? '' : formatMemory(this.deps.memory.read(agent.id), true)) + (agent.knowledge === false ? '' : formatKnowledge(chat.knowledge))
+  }
+
+  /** Runs a change to the chat's knowledge, saves it and tells the window. */
+  private editKnowledge(chat: Chat, fn: (k: NonNullable<Chat['knowledge']>) => string): string {
+    const k = normalizeKnowledge((chat.knowledge ??= emptyKnowledge()))
+    const result = fn(k)
+    this.deps.store.saveNow(chat)
+    this.emit({ chatId: chat.id, type: 'knowledge', knowledge: structuredClone(k) })
+    return result
+  }
+
+  /** The chat's knowledge tools (see shared/knowledge.ts): an exploration graph plus an entity graph. */
+  private knowledgeTools(chat: Chat): Tool[] {
+    const defaults = { enabled: true, autoApprove: true }
+    const str = (description: string) => ({ type: 'string', description })
+    const kinds = ['goal', 'intent', 'fact', 'finding', 'note']
+    const states = ['open', 'running', 'done', 'blocked', 'dropped']
+    const relations = ['spawns', 'derived_from', 'yields', 'proves']
+    const read = () => normalizeKnowledge(chat.knowledge ?? emptyKnowledge())
+    return [
+      {
+        name: 'node_add',
+        description:
+          'Add a node to this chat\'s exploration graph. kind: goal (what the user wants), intent (a step you pursue; starts open), fact (something learned), finding (a conclusion or result), note (a preference or decision). ' +
+          '"parent" links it under an existing node #id (goal spawns intent, intent yields fact/finding, fact proves finding, otherwise derived_from); "entities" anchors it to entities (created if new). Returns the new #id.',
+        parameters: {
+          type: 'object',
+          properties: {
+            kind: { type: 'string', enum: kinds },
+            text: str('One short, self-contained statement (under 500 characters)'),
+            state: { type: 'string', enum: states, description: 'Goals and intents only (default open)' },
+            parent: str('Id of the node it comes from, e.g. 3'),
+            relation: { type: 'string', enum: relations, description: 'Override the link type' },
+            entities: { type: 'array', items: { type: 'string' }, description: 'Entity names to anchor it to' }
+          },
+          required: ['kind', 'text']
+        },
+        defaults,
+        run: (args) => this.editKnowledge(chat, (k) => addNode(k, args))
+      },
+      {
+        name: 'save_note',
+        description: 'Shortcut for node_add with kind "note": save a decision, preference or reminder for THIS chat only.',
+        parameters: { type: 'object', properties: { note: str('The note (under 500 characters)') }, required: ['note'] },
+        defaults,
+        run: ({ note }) => this.editKnowledge(chat, (k) => addNode(k, { kind: 'note', text: note }))
+      },
+      {
+        name: 'node_update',
+        description: 'Change a node: set an intent/goal state (e.g. done when finished), edit its text, add anchors ("entities"), or link it under another node ("parent"). Settled intents get folded away from the overview.',
+        parameters: {
+          type: 'object',
+          properties: {
+            id: str('Node id, e.g. 4'),
+            state: { type: 'string', enum: states },
+            text: str('New text'),
+            parent: str('Link under this node id'),
+            relation: { type: 'string', enum: relations },
+            entities: { type: 'array', items: { type: 'string' } }
+          },
+          required: ['id']
+        },
+        defaults,
+        run: (args) => this.editKnowledge(chat, (k) => updateNode(k, args))
+      },
+      {
+        name: 'node_remove',
+        description: 'Delete a node (and its links) that is wrong or no longer matters.',
+        parameters: { type: 'object', properties: { id: str('Node id') }, required: ['id'] },
+        defaults,
+        run: ({ id }) => this.editKnowledge(chat, (k) => removeNode(k, id))
+      },
+      {
+        name: 'node_detail',
+        description: 'Full detail of one thing from the overview: a node by id (e.g. "12": text, links, anchored entities), a folded digest by its d-id (e.g. "d7": lists its members), or an entity by name (facts, relations, anchored nodes).',
+        parameters: { type: 'object', properties: { id: str('Node id, digest id (d7) or entity name') }, required: ['id'] },
+        defaults,
+        readOnly: true,
+        run: ({ id }) => nodeDetail(read(), id)
+      },
+      {
+        name: 'list_nodes',
+        description: 'List exploration nodes, newest first, filtered by kind, state and/or text.',
+        parameters: {
+          type: 'object',
+          properties: { kind: { type: 'string', enum: kinds }, state: { type: 'string', enum: states }, query: str('Text the node (or its anchored entity) contains'), limit: { type: 'number', description: 'Default 20, at most 50' } }
+        },
+        defaults,
+        readOnly: true,
+        run: (args) => listNodes(read(), args)
+      },
+      {
+        name: 'knowledge_search',
+        description: 'Keyword search over every node and entity of this chat (including folded ones), best matches first. Use it before assuming you do not know something that may have come up earlier in this chat.',
+        parameters: { type: 'object', properties: { query: str('Words to look for'), limit: { type: 'number', description: 'Default 8, at most 25' } }, required: ['query'] },
+        defaults,
+        readOnly: true,
+        run: ({ query, limit }) => searchKnowledge(read(), String(query ?? ''), Number(limit) || 8)
+      },
+      {
+        name: 'graph_add',
+        description:
+          'Add to the ENTITY graph. Entities are things (people, files, components, concepts) with short facts; relations link two entities with a label (from "Auth service", relation "depends on", to "Database"). Existing entities are extended, never duplicated; relations create missing entities.',
+        parameters: {
+          type: 'object',
+          properties: {
+            entities: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: { name: str('Entity name'), type: str('Kind, e.g. person, file, service'), facts: { type: 'array', items: { type: 'string' } } },
+                required: ['name']
+              }
+            },
+            relations: {
+              type: 'array',
+              items: { type: 'object', properties: { from: str('Source entity'), relation: str('Label, e.g. "depends on"'), to: str('Target entity') }, required: ['from', 'relation', 'to'] }
+            }
+          }
+        },
+        defaults,
+        run: (args) => this.editKnowledge(chat, (k) => addToGraph(k, args))
+      },
+      {
+        name: 'graph_remove',
+        description:
+          'Remove from the entity graph: an entity with its relations and anchors ("entity"); one of its facts ("entity" + "fact": text the fact contains); or relations between two entities ("from" + "to", optionally "relation").',
+        parameters: {
+          type: 'object',
+          properties: { entity: str('Entity name'), fact: str('Text contained in the fact(s) to remove'), from: str('Source entity'), to: str('Target entity'), relation: str('Relation label') }
+        },
+        defaults,
+        run: (args) => this.editKnowledge(chat, (k) => removeFromGraph(k, args))
+      }
+    ]
+  }
 
   /** remember / forget: the agent edits its own notes (see memory.ts). */
   private memoryTools(agent: AgentDefinition): Tool[] {
@@ -647,7 +791,7 @@ export class ChatEngine {
 
       // Re-read every step: tool settings and MCP connections can change mid-conversation. Too many MCP
       // definitions for the context: only the ones tool_search loaded are defined (see toolSearch.ts).
-      const { tools, callable } = deferTools(this.toolsForAgent(agent, chain), window, chat.messages)
+      const { tools, callable } = deferTools(this.toolsForAgent(agent, chain, chat), window, chat.messages)
       const assistant: AssistantMessage = {
         id: uid(),
         role: 'assistant',
@@ -659,7 +803,7 @@ export class ChatEngine {
       this.push(chat, assistant)
       guard.steps++
 
-      const memory = agent.memory === false ? '' : formatMemory(this.deps.memory.read(agent.id), true)
+      const memory = this.memoryText(chat, agent)
       // A server that says it cannot see (llama.cpp started without --mmproj) would fail on every image:
       // leave them out, and tell the user once.
       const hasPictures = activeHistory(chat.messages).some((m) => (m.role === 'user' || m.role === 'tool') && !!m.images?.length)
@@ -1005,7 +1149,7 @@ export class ChatEngine {
     // The app's own memory tools, so Claude Code writes to OctoCoder's memory (shown back each turn and in
     // the memory UI) instead of its own per-folder memory, which the app never reads. Bridged over the same
     // MCP server as delegation, so they appear to Claude Code as mcp__octo__remember / mcp__octo__forget.
-    const memTools = agent.memory === false ? [] : this.memoryTools(agent)
+    const memTools = [...(agent.memory === false ? [] : this.memoryTools(agent)), ...(agent.knowledge === false ? [] : this.knowledgeTools(chat))]
     const canon = (v: unknown): string =>
       JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))) : x))
     /** The card of a delegation call: made from Claude Code's tool_use event, which arrives before the call does. */
@@ -1128,7 +1272,7 @@ export class ChatEngine {
         prompt,
         images,
         systemPrompt: (
-          renderSystemPrompt(agent, settings, agent.memory === false ? '' : formatMemory(this.deps.memory.read(agent.id), true)).trim() +
+          renderSystemPrompt(agent, settings, this.memoryText(chat, agent)).trim() +
           delegationNote(delegates, this.deps.getAgents())
         ).trim(),
         model: this.modelFor(chat, agent),
@@ -1627,10 +1771,10 @@ export class ChatEngine {
     prompt: string,
     signal: AbortSignal
   ): Promise<string> {
-    const memory = agent.memory === false ? '' : formatMemory(this.deps.memory.read(agent.id), true)
+    const memory = this.memoryText(chat, agent)
     const server = this.serverFor(chat, agent)
     let window = await contextWindowFor(settings, server)
-    const { tools } = deferTools(this.toolsForAgent(agent, this.chains.get(chat.id) ?? [agent.id]), window, chat.messages)
+    const { tools } = deferTools(this.toolsForAgent(agent, this.chains.get(chat.id) ?? [agent.id], chat), window, chat.messages)
     const model = this.serverModel(chat, agent, server)
     const hasPictures = activeHistory(chat.messages).some((m) => (m.role === 'user' || m.role === 'tool') && !!m.images?.length)
     const sendImages = !hasPictures || (await serverSupportsVision(server)) !== false

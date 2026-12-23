@@ -100,6 +100,8 @@ function applyEvent(state: State, event: ChatEvent): State {
         : [...all, event.checkpoint]
       return { ...state, active: { ...chat, checkpoints } }
     }
+    case 'knowledge':
+      return { ...state, active: { ...chat, knowledge: event.knowledge } }
     default:
       return state
   }

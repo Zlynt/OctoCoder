@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, Bot, Brain, Check, Download, FolderOpen, MessageSquarePlus, Plus, Star, Trash2, Upload } from 'lucide-react'
+import { AlertTriangle, BookOpen, Bot, Brain, Check, Download, FolderOpen, MessageSquarePlus, Plus, Star, Trash2, Upload } from 'lucide-react'
 import { agentHarness, defaultHarness, resolveServer, type AgentDefinition, type AgentsState, type Settings, type ToolApprovalMode, type ToolInfo } from '@shared/types'
 import { BudgetFields } from '@/components/BudgetFields'
 import { ModelInput } from '@/components/ModelInput'
@@ -527,6 +527,17 @@ function AgentEditor({
           onEnabledChange={(v) => set('memory', v ? undefined : false)}
           readOnly={claude}
         />
+        <div className="flex items-center justify-between rounded-lg border p-3 sm:col-span-2">
+          <div>
+            <Label className="flex items-center gap-1.5">
+              <BookOpen className="size-3.5" /> {t('Chat knowledge')}
+            </Label>
+            <p className="text-xs text-muted-foreground">
+              {t('Two linked graphs the agent keeps for each chat, separate from its memory: what it is exploring (goals, intents, facts, findings, notes) and the things involved (entities and relations). No size limit: the agent sees a compact overview and looks up the rest.')}
+            </p>
+          </div>
+          <Switch checked={draft.knowledge !== false} onCheckedChange={(v) => set('knowledge', v ? undefined : false)} />
+        </div>
       </div>
 
       <Field label={t('System prompt')}>
