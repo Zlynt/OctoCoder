@@ -41,5 +41,9 @@ Optional fields on a tool:
   covered when the workspace is a git repository. Read-before-edit works through
   `ctx.files.checkEditable(file)` and `ctx.files.markRead(file)`; see `write_file.ts`.
 
+Agents can write tools too, with `create_tool`. It asks for approval and shows the code first. A file it
+writes starts with `// octocoder:agent-created`; such a tool always asks before each call, whatever its
+`defaults` say (only you can change that, in Settings → Tools).
+
 Permissions (enabled, ask before running) are set in Settings → Tools. A tool's `defaults` only
 set the initial values.

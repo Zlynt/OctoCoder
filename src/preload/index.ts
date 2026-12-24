@@ -68,6 +68,10 @@ const api: OctoApi = {
   onUpdateState: (listener) => subscribe('update:state', listener),
   setMenuState: (state) => ipcRenderer.send('menu:state', state),
   onMenuCommand: (listener) => subscribe('menu:command', listener),
+  getBrowserDock: () => ipcRenderer.invoke('browser:dock-get'),
+  onBrowserDock: (listener) => subscribe('browser:dock', listener),
+  setActiveChat: (id) => ipcRenderer.invoke('browser:active-chat', id),
+  setBrowserDockWidth: (width) => ipcRenderer.invoke('browser:dock-width', width),
   onEvent: (listener) => {
     const handler = (_e: IpcRendererEvent, event: ChatEvent) => listener(event)
     ipcRenderer.on('chat:event', handler)

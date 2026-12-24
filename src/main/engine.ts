@@ -107,6 +107,7 @@ interface EngineDeps {
   onRunEnd?: (chat: Chat, error?: string) => void
   onApprovalNeeded?: (chat: Chat, tool: ToolMessage) => void
   memory: MemoryStore
+  toolbox: ToolContext['toolbox']
   checkpoints: CheckpointManager
   images: ImageStore
 }
@@ -1485,11 +1486,15 @@ export class ChatEngine {
       if (!map) this.seenFiles.set(chat.id, (map = new Map()))
       return map
     }
+    const root = this.rootOf(chat)
     return {
+      chatId: root.id,
+      chatTitle: root.title,
       workspaceDir,
       signal,
       resolvePath: (p) => resolvePath(p, workspaceDir),
       ask: (question) => this.askUser(chat, msg, question, signal),
+      toolbox: this.deps.toolbox,
       files: {
         markRead: async (file) => {
           try {

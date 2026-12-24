@@ -14,6 +14,7 @@ export type MenuCommand =
   | { type: 'compact' }
   | { type: 'archive' }
   | { type: 'toggle-reasoning' }
+  | { type: 'toggle-sidebar' }
   /** Shows the welcome screen's setup again. */
   | { type: 'setup' }
 
@@ -91,6 +92,7 @@ export const MENU_LABELS = [
   'View',
   'Chats',
   'Show Reasoning',
+  'Toggle Sidebar',
   'Actual Size',
   'Zoom In',
   'Zoom Out',

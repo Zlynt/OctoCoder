@@ -15,6 +15,9 @@ export interface QuestionAnswer {
 }
 
 export interface ToolContext {
+  /** The chat this call belongs to (for a delegated agent, the chat that started the work). Use it to keep per-chat state. */
+  chatId: string
+  chatTitle: string
   /** The workspace folder from Settings. */
   workspaceDir: string
   /** Aborted when the user presses Stop. Pass it to fetch(), child processes, etc. */
@@ -31,6 +34,13 @@ export interface ToolContext {
     checkEditable(file: string): Promise<string | null>
     /** Saves the file's current content so the user can undo the change. Call it before changing a file. */
     backup(file: string): Promise<void>
+  }
+  /** The tools folder and the loaded tools (used by create_tool). */
+  toolbox: {
+    dir: string
+    list(): Array<{ name: string; file?: string }>
+    /** Reloads the tools folder now; resolves with the load errors. */
+    reload(): Promise<Array<{ file: string; message: string }>>
   }
 }
 

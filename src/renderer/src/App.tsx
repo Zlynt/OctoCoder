@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, Archive, Bot, CornerUpLeft, BookOpen, Info, Plug, X, Zap } from 'lucide-react'
+import { AlertCircle, Archive, Bot, CornerUpLeft, BookOpen, Info, PanelLeftClose, PanelLeftOpen, Plug, X, Zap } from 'lucide-react'
 import { CLAUDE_MODELS, agentHarness, defaultHarness, resolveServer, type AgentDefinition, type AgentHarness, ApprovalDecision, type Chat, type ImageUpload, McpState, QuestionAnswer, Settings } from '@shared/types'
 import { AgentsView } from '@/components/AgentsView'
 import { AutomationsView } from '@/components/AutomationsView'
@@ -33,6 +33,52 @@ export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [knowledgeOpen, setKnowledgeOpen] = useState(false)
+  // The sidebar with the chat history can be hidden (⌘B, View menu or the button in the header); remembered.
+  const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem('octo.sidebar') !== 'hidden')
+  const toggleSidebar = useCallback(() => {
+    setSidebarOpen((open) => {
+      localStorage.setItem('octo.sidebar', open ? 'hidden' : 'shown')
+      return !open
+    })
+  }, [])
+  // The agent's browser docked on the right: the native view covers this strip, so the chat leaves it empty.
+  const [dockOpen, setDockOpen] = useState(false)
+  const [dockWidth, setDockWidth] = useState(520)
+  useEffect(() => {
+    void window.octo.setActiveChat(store.activeId ?? null)
+  }, [store.activeId])
+  useEffect(() => {
+    void window.octo.getBrowserDock().then((d) => setDockOpen(d.open))
+    return window.octo.onBrowserDock((d) => setDockOpen(d.open))
+  }, [])
+  useEffect(() => {
+    if (settings?.browserDockWidth) setDockWidth(settings.browserDockWidth)
+  }, [settings?.browserDockWidth])
+  const [viewportWidth, setViewportWidth] = useState(window.innerWidth)
+  useEffect(() => {
+    const on = () => setViewportWidth(window.innerWidth)
+    window.addEventListener('resize', on)
+    return () => window.removeEventListener('resize', on)
+  }, [])
+  /** Same limits as the main process applies. */
+  const dockPx = dockOpen ? Math.round(Math.max(320, Math.min(dockWidth, viewportWidth - 380))) : 0
+  useEffect(() => {
+    document.documentElement.style.setProperty('--dock-w', `${dockPx}px`)
+  }, [dockPx])
+  const dragDock = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId)
+    const move = (ev: PointerEvent) => {
+      const w = Math.round(Math.max(320, Math.min(window.innerWidth - ev.clientX, window.innerWidth - 380)))
+      setDockWidth(w)
+      void window.octo.setBrowserDockWidth(w)
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general')
   const [view, setView] = useState<View>('chat')
   const [sendError, setSendError] = useState('')
@@ -199,6 +245,8 @@ export default function App() {
       case 'archive':
         if (!active || active.parentId) return
         return void store.archiveChat(active.id, !active.archived).catch((err) => setSendError(cleanIpcError(err)))
+      case 'toggle-sidebar':
+        return toggleSidebar()
       case 'toggle-reasoning':
         return void (settings && updateSettings({ showReasoning: !settings.showReasoning }))
       case 'setup':
@@ -229,25 +277,43 @@ export default function App() {
 
   return (
     <TooltipProvider delayDuration={400}>
-      <div className="flex h-full overflow-hidden">
-        <Sidebar
-          view={view}
-          onViewChange={setView}
-          chats={store.chats}
-          agents={agents}
-          activeId={store.activeId}
-          onSelect={openChat}
-          onNew={() => void newChat()}
-          onDelete={(id) => void store.deleteChat(id)}
-          onArchive={(id, archived) =>
-            void store.archiveChat(id, archived).catch((err) => setSendError(cleanIpcError(err)))
-          }
-          onRename={(id, title) => void store.renameChat(id, title)}
-          onOpenSettings={() => openSettings()}
-        />
+      <div className="relative flex h-full overflow-hidden" style={{ paddingRight: dockPx }}>
+        {dockOpen && (
+          <div
+            onPointerDown={dragDock}
+            title={t('Drag to resize the browser')}
+            className="absolute inset-y-0 z-20 w-1.5 cursor-col-resize hover:bg-primary/30"
+            style={{ right: dockPx }}
+          />
+        )}
+        {sidebarOpen && (
+          <Sidebar
+            view={view}
+            onViewChange={setView}
+            chats={store.chats}
+            agents={agents}
+            activeId={store.activeId}
+            onSelect={openChat}
+            onNew={() => void newChat()}
+            onDelete={(id) => void store.deleteChat(id)}
+            onArchive={(id, archived) =>
+              void store.archiveChat(id, archived).catch((err) => setSendError(cleanIpcError(err)))
+            }
+            onRename={(id, title) => void store.renameChat(id, title)}
+            onOpenSettings={() => openSettings()}
+          />
+        )}
 
         <main className="flex min-w-0 flex-1 flex-col">
-          <header className="drag flex h-12 shrink-0 items-center gap-3 border-b px-6">
+          <header className={cn('drag @container flex h-12 min-w-0 shrink-0 items-center gap-3 overflow-hidden border-b px-6 @max-3xl:gap-2 @max-3xl:px-3', !sidebarOpen && window.octo.platform === 'darwin' && 'pl-24')}>
+            <button
+              onClick={toggleSidebar}
+              title={sidebarOpen ? t('Hide sidebar (⌘B)') : t('Show sidebar (⌘B)')}
+              aria-label={sidebarOpen ? t('Hide sidebar') : t('Show sidebar')}
+              className="no-drag -ml-2 flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              {sidebarOpen ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
+            </button>
             {view === 'chat' ? (
               <>
                 <h1 className="min-w-0 truncate text-sm font-medium">{active?.title ?? 'OctoCoder'}</h1>
@@ -445,7 +511,7 @@ function AgentPicker({
   if (!agents.length) return null
   return (
     <Select value={value} onValueChange={onChange} disabled={disabled}>
-      <SelectTrigger size="sm" className="no-drag h-7 w-auto shrink-0 gap-1.5 border-dashed text-xs" title={t('Agent for this chat')}>
+      <SelectTrigger size="sm" className="no-drag h-7 w-auto min-w-0 max-w-64 shrink gap-1.5 border-dashed text-xs" title={t('Agent for this chat')}>
         <Bot className="size-3.5" />
         <SelectValue placeholder={t('Agent')} />
       </SelectTrigger>
@@ -496,7 +562,7 @@ function McpIndicator({ status, onClick }: { status: McpState['status']; onClick
                     : 'bg-emerald-500'
             )}
           />
-          {t('{connected}/{total} MCP · {tools} tools', { connected: connected.length, total: active.length, tools: toolCount })}
+          <span className="@max-4xl:hidden">{t('{connected}/{total} MCP · {tools} tools', { connected: connected.length, total: active.length, tools: toolCount })}</span>
         </>
       )}
     </button>
@@ -547,7 +613,7 @@ function ModelPicker({
   const options = claude ? CLAUDE_MODELS.map((m) => ({ id: m.id, label: m.label })) : remote.map((m) => ({ id: m, label: m }))
   if (shown && !options.some((o) => o.id === shown)) options.unshift({ id: shown, label: shown })
   const trigger =
-    'no-drag h-6 shrink-0 gap-1 border-0 bg-muted px-2 text-xs text-muted-foreground shadow-none'
+    'no-drag h-6 min-w-0 shrink gap-1 border-0 bg-muted px-2 text-xs text-muted-foreground shadow-none'
 
   /** The chat's override for a provider: none when it is where the agent runs anyway. */
   const override = (value: string): [AgentHarness | undefined, string | undefined] =>

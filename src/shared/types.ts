@@ -298,6 +298,10 @@ export interface Settings {
    */
   autoCompact: number
   workspaceDir: string
+  /** Where the agent's web browser opens: its own window, or docked to the right of the chat in the main window. */
+  browserPlacement: 'window' | 'side'
+  /** Width of the docked browser in pixels (the divider next to it changes it). */
+  browserDockWidth: number
   showReasoning: boolean
   tools: Record<string, Partial<ToolPermission>>
   /** Folder of TypeScript tool files. */
@@ -753,5 +757,12 @@ export interface OctoApi {
   /** Sends the menu its translated labels and the open chat's state (see shared/menu.ts). */
   setMenuState(state: MenuState): void
   onMenuCommand(listener: (command: MenuCommand) => void): () => void
+  /** Whether the browser is docked beside the chat now (the chat leaves room for it). */
+  getBrowserDock(): Promise<{ open: boolean }>
+  onBrowserDock(listener: (dock: { open: boolean }) => void): () => void
+  /** The divider next to the docked browser was dragged. */
+  setBrowserDockWidth(width: number): Promise<void>
+  /** Tells the app which chat is on screen, so a docked browser shows only with the chat it belongs to. */
+  setActiveChat(id: string | null): Promise<void>
   onEvent(listener: (event: ChatEvent) => void): () => void
 }

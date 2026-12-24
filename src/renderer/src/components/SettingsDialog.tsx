@@ -178,6 +178,17 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
                     </SelectContent>
                   </Select>
                 </Field>
+                <Field label={t('Open the browser (applies the next time it opens)')}>
+                  <Select value={draft.browserPlacement ?? 'window'} onValueChange={(v) => set('browserPlacement', v as 'window' | 'side')}>
+                    <SelectTrigger className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="window">{t('In its own window')}</SelectItem>
+                      <SelectItem value="side">{t('On the right side of the chat')}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
                 <Field label={t('Webhook port (automations, 127.0.0.1 only)')}>
                   <Input
                     type="number"

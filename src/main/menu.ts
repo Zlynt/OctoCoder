@@ -171,6 +171,7 @@ export class AppMenu {
           checked: settings.showReasoning,
           click: this.send({ type: 'toggle-reasoning' })
         },
+        { label: l('Toggle Sidebar'), accelerator: 'CmdOrCtrl+B', click: this.send({ type: 'toggle-sidebar' }) },
         separator,
         { label: l('Actual Size'), role: 'resetZoom' },
         { label: l('Zoom In'), role: 'zoomIn' },

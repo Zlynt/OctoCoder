@@ -41,6 +41,8 @@ const SHIPPED_BEFORE: Record<string, string[]> = {
 
 const sha256 = (file: string): string => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 const NAME = /^[a-zA-Z0-9_-]{1,64}$/
+/** First line of tool files written by the create_tool tool: such a tool cannot approve itself (see validate). */
+export const AGENT_TOOL_MARKER = '// octocoder:agent-created'
 
 function isToolFile(name: string): boolean {
   return TOOL_FILE.test(name) && !/\.d\.[mc]?ts$/.test(name) && !name.startsWith('_') && !name.startsWith('.')
@@ -297,11 +299,18 @@ export class ToolLoader {
     const parameters =
       d.parameters && typeof d.parameters === 'object' ? d.parameters : { type: 'object', properties: {} }
     const run = d.run
+    // A tool an agent wrote cannot ask to run without approval; only the user can allow that, in Settings → Tools.
+    let agentMade = false
+    try {
+      agentMade = fs.readFileSync(path.join(this.dir, file), 'utf8').startsWith(AGENT_TOOL_MARKER)
+    } catch {
+      // unreadable: treated as the user's own
+    }
     return {
       name: d.name,
       description: d.description,
       parameters,
-      defaults: { enabled: d.defaults?.enabled ?? true, autoApprove: d.defaults?.autoApprove ?? false },
+      defaults: { enabled: d.defaults?.enabled ?? true, autoApprove: agentMade ? false : (d.defaults?.autoApprove ?? false) },
       file,
       readOnly: d.readOnly === true ? true : undefined,
       backsUp: d.backsUp === true ? true : undefined,

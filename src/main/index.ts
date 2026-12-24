@@ -62,6 +62,8 @@ const DEFAULT_SETTINGS: Settings = {
   contextWindow: 0,
   autoCompact: 80,
   workspaceDir: os.homedir(),
+  browserPlacement: 'window',
+  browserDockWidth: 520,
   showReasoning: true,
   tools: {},
   toolsDir: path.join(octoDir, 'tools'),
@@ -85,6 +87,10 @@ interface LegacyServerSettings {
 }
 
 let mainWindow: BrowserWindow | null = null
+/** The browser tool is docked in the main window (see Settings → Open the browser). */
+let browserDocked = false
+// What the browser tool (a tool file, so it cannot import this module) shares with the app; see Host in _browser.ts.
+const shared = ((globalThis as Record<symbol, Record<string, unknown>>)[Symbol.for('octocoder.host')] ??= {})
 let store: ChatStore
 let settings: SettingsStore
 let engine: ChatEngine
@@ -275,6 +281,12 @@ function registerIpc(): void {
       for (const c of store.all()) if (c.parentId === chatId) forget(c.id)
     }
     forget(id)
+    // The browsers of this chat and of the chats it delegated to close with it.
+    const closeBrowsers = (chatId: string) => {
+      ;(shared.closeChat as ((id: string) => void) | undefined)?.(chatId)
+      for (const c of store.all()) if (c.parentId === chatId) closeBrowsers(c.id)
+    }
+    closeBrowsers(id)
     store.delete(id)
   })
   ipcMain.handle('chats:archive', (_e, id: string, archived: boolean) => engine.archive(id, !!archived))
@@ -531,6 +543,25 @@ app.whenReady().then(() => {
   })
 
   memory = new MemoryStore(() => settings.get().memoryDir)
+  // What the browser tool (a tool file, so it cannot import this module) needs from the app; see Host in _browser.ts.
+  shared.mainWindow = () => mainWindow
+  shared.placement = () => ({ mode: settings.get().browserPlacement, width: settings.get().browserDockWidth })
+  shared.dockChanged = (info: { open: boolean }) => {
+    browserDocked = info.open
+    send('browser:dock', info)
+  }
+  // The chat on screen: a docked browser belongs to one chat and is only shown while that chat is.
+  ipcMain.handle('browser:active-chat', (_e, id: string | null) => {
+    const chat = id ? store.get(id) : undefined
+    shared.activeChat = chat ? rootChat(chat).id : undefined
+    ;(shared.onActiveChat as (() => void) | undefined)?.()
+  })
+  ipcMain.handle('browser:dock-get', () => ({ open: browserDocked }))
+  ipcMain.handle('browser:dock-width', (_e, width: number) => {
+    if (!Number.isFinite(width)) return
+    settings.set({ browserDockWidth: Math.round(Math.max(320, Math.min(width, 4000))) })
+    ;(shared.relayout as (() => void) | undefined)?.()
+  })
   checkpoints = new CheckpointManager(path.join(octoDir, 'checkpoints'))
   // Pictures from chats live in an "images" folder inside the chat history folder.
   images = new ImageStore(() => path.join(store.directory, 'images'))
@@ -538,6 +569,16 @@ app.whenReady().then(() => {
   engine = new ChatEngine({
     store,
     memory,
+    toolbox: {
+      get dir() {
+        return toolLoader.state().dir
+      },
+      list: () => toolLoader.tools().map((t) => ({ name: t.name, file: t.file })),
+      reload: async () => {
+        await toolLoader.reload()
+        return toolLoader.state().errors
+      }
+    },
     checkpoints,
     images,
     getAgents: () => agentStore.all(),

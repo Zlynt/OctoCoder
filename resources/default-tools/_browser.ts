@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
-// The web browser behind the browser_* tools: one Chromium window (Electron) shared by every chat.
+// The web browser behind the browser_* tools: a Chromium window (Electron) for each chat. A chat's browser belongs
+// to that chat alone (its page, history and tabs), and is closed with it; only the profile is shared.
 // It is shown without taking focus, so you can watch what the agent does and sign in to sites yourself.
 // Cookies and logins are kept in their own profile ("persist:octocoder-browser"), apart from the app.
 //
@@ -7,7 +8,10 @@
 // the page, and the agent's pointer is drawn on the page: it moves to what it clicks or types into, which
 // is outlined, and shows a ripple on each click.
 
-import { BrowserWindow, Notification, WebContentsView, nativeTheme, session, type WebContents } from 'electron'
+import { app, BrowserWindow, Notification, WebContentsView, nativeTheme, session, type WebContents } from 'electron'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 const PARTITION = 'persist:octocoder-browser'
 /** Longest wait for a page to load before reading it anyway. */
@@ -18,6 +22,11 @@ const SCRIPT_TIMEOUT_MS = 15_000
 const TOOLBAR_HEIGHT = 52
 const FRAME = 8
 const CARD_RADIUS = 10
+/** The docked browser is a flat panel like the rest of the app: a bar as tall as the chat's header, a 1px border. */
+const DOCK_BAR = 48
+/** Width of the border between the chat and the docked browser. */
+const DOCK_EDGE = 4
+const DOCK_BACKGROUND = { light: '#ffffff', dark: '#09090b' }
 const IS_MAC = process.platform === 'darwin'
 const IS_WINDOWS = process.platform === 'win32'
 /** Window colours, matching the toolbar page (light / dark). */
@@ -29,11 +38,50 @@ const THEME = {
 export const POINTER_MOVE_MS = 450
 const IDLE = 'Waiting for the agent'
 
-/** The window and the page shown in it (below the toolbar). */
+/**
+ * Where the browser lives: its own window, or docked to the right of the chat in the main window (Settings →
+ * "Open the browser"). The rest of this file only talks to this, so both look the same to the tools.
+ */
+export interface Frame {
+  kind: 'window' | 'dock'
+  isAlive(): boolean
+  setTitle(title: string): void
+  /** Makes it visible again (restores a minimized window) without taking focus. */
+  reveal(): void
+  /** Draws attention (flashes the window / taskbar). */
+  flash(on: boolean): void
+  focus(): void
+  close(): void
+  /** Puts a view over the page (it follows the page's bounds), for the page's own dialogs. */
+  showOverlay(view: WebContentsView): void
+  hideOverlay(): void
+}
+
+/** The frame and the page shown in it (below the toolbar). */
 export interface Browser {
-  win: BrowserWindow
+  frame: Frame
   page: WebContents
 }
+
+/**
+ * What the app (main process) shares with tools, kept on globalThis like the browser state: the main window, the
+ * "open the browser" setting, and a way to tell the chat window how much room the docked browser needs.
+ */
+interface Host {
+  mainWindow?(): BrowserWindow | null
+  placement?(): { mode: 'window' | 'side'; width: number }
+  dockChanged?(info: { open: boolean }): void
+  /** Set by the browser while it is docked: call after the dock's width changed. */
+  relayout?: () => void
+  /** The chat on screen (set by the app); a docked browser is only shown with its own chat. */
+  activeChat?: string
+  /** Set by the browser: call after activeChat changed. */
+  onActiveChat?: () => void
+  /** Set by the browser: closes the browser of a chat (the chat was deleted). */
+  closeChat?: (id: string) => void
+}
+const HOST_KEY = Symbol.for('octocoder.host')
+const host = (): Host => ((globalThis as Record<symbol, Host>)[HOST_KEY] ??= {})
 
 interface ToolbarState {
   url: string
@@ -64,15 +112,18 @@ const blankToolbar = (): ToolbarState => ({
 })
 
 interface BrowserState {
-  win?: BrowserWindow
+  /** The chat this browser belongs to, and its title (for the window's title). */
+  chatId: string
+  chatTitle?: string
+  frame?: Frame
+  /** The toolbar's page (its own window's page, or the docked backdrop). */
+  chrome?: WebContents
   page?: WebContents
   toolbar: ToolbarState
   /** Where the agent's pointer is, so it starts there again on the next page. */
   pointer?: { x: number; y: number }
-  /** Calls run one at a time: several chats may share the window. */
+  /** Calls run one at a time. */
   queue: Promise<unknown>
-  /** Set up the profile once. */
-  sessionReady?: boolean
   /** Downloads are cancelled; the last one is reported to the model. */
   lastDownload?: string
   /** Addresses the agent has seen as links or visited: browser_open only opens deep addresses from here. */
@@ -87,11 +138,40 @@ interface BrowserState {
 }
 
 // Kept on globalThis so reloading the tools folder reuses the same window instead of opening another.
-const KEY = Symbol.for('octocoder.browser.v2')
-const state: BrowserState = ((globalThis as Record<symbol, BrowserState>)[KEY] ??= {
-  queue: Promise.resolve(),
-  toolbar: blankToolbar()
+const KEY = Symbol.for('octocoder.browser.v3')
+const states: Map<string, BrowserState> = ((globalThis as Record<symbol, Map<string, BrowserState>>)[KEY] ??= new Map())
+const SESSION_KEY = Symbol.for('octocoder.browser.session')
+
+function stateFor(id: string): BrowserState {
+  let st = states.get(id)
+  if (!st) states.set(id, (st = { chatId: id, queue: Promise.resolve(), toolbar: blankToolbar() }))
+  return st
+}
+
+// Which chat a piece of code is working for. Tool calls enter their chat with inChat(); everything the browser
+// does later for that chat (timers, promises) keeps it, and event handlers are wrapped with bind(). `state` is
+// then always the browser of that chat, so the rest of this file does not have to pass it around.
+const chats = new AsyncLocalStorage<string>()
+const state: BrowserState = new Proxy({} as BrowserState, {
+  get: (_t, key) => (stateFor(chats.getStore() ?? '') as unknown as Record<string | symbol, unknown>)[key],
+  set: (_t, key, value) => {
+    ;(stateFor(chats.getStore() ?? '') as unknown as Record<string | symbol, unknown>)[key] = value
+    return true
+  }
 })
+
+/** Runs `fn` for a chat: its browser is the one the browser_* functions use meanwhile. */
+export function inChat<T>(chatId: string, chatTitle: string | undefined, fn: () => T): T {
+  const st = stateFor(chatId)
+  if (chatTitle) st.chatTitle = chatTitle
+  return chats.run(chatId, fn)
+}
+
+/** `fn` for event handlers: it runs for the chat that was current when it was wrapped. */
+function bind<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const id = chats.getStore() ?? ''
+  return (...args) => chats.run(id, () => fn(...args))
+}
 
 /** Runs `fn` after any browser call already in progress; the toolbar says the agent is idle afterwards. */
 export function exclusive<T>(fn: () => Promise<T>): Promise<T> {
@@ -114,17 +194,19 @@ export function browserSession(): Electron.Session {
 }
 
 function setUpSession(): void {
-  if (state.sessionReady) return
+  const done = globalThis as Record<symbol, boolean>
+  if (done[SESSION_KEY]) return
   const ses = session.fromPartition(PARTITION)
   // The user agent is left as it is (it names Electron and OctoCoder). Claiming to be Chrome while everything
   // else says Electron makes bot checks like Cloudflare's fail for good, even for a person.
   // No camera, microphone, location or notifications for pages the agent opens.
   ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
-  ses.on('will-download', (_e, item) => {
-    state.lastDownload = `${item.getFilename()} (${item.getURL()})`
+  ses.on('will-download', (_e, item, wc) => {
+    // Reported to the chat whose page it came from.
+    for (const st of states.values()) if (st.page === wc) st.lastDownload = `${item.getFilename()} (${item.getURL()})`
     item.cancel()
   })
-  state.sessionReady = true
+  done[SESSION_KEY] = true
 }
 
 /** Silences alert/confirm/prompt, which would block every script until someone clicks them. */
@@ -165,6 +247,8 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--frame);color:var
 .bar{position:absolute;left:0;right:0;top:0;height:${TOOLBAR_HEIGHT}px;display:flex;align-items:center;gap:6px;padding:0 ${FRAME + 2}px;-webkit-app-region:drag}
 body.darwin .bar{padding-left:84px}
 body.win32 .bar{padding-right:150px}
+body.docked .bar{-webkit-app-region:no-drag}
+#dock-close{display:none}body.docked #dock-close{display:grid}
 /* Not draggable, so clicks reach them (buttons set this again after all:unset, which would clear it). */
 button,.addr,.agent{-webkit-app-region:no-drag}
 .nav{display:flex;gap:2px}
@@ -206,6 +290,32 @@ body.busy .glow{opacity:1}
 body.attention .glow{opacity:1;background:conic-gradient(from var(--angle),#fbbf24,#f59e0b,#fde68a,#f59e0b,#fbbf24);filter:drop-shadow(0 0 10px rgba(245,158,11,.55))}
 @keyframes spin{to{--angle:360deg}}
 @media (prefers-reduced-motion:reduce){.glow,.agent.busy .octo,.addr .shimmer::after{animation:none}}
+/* Docked next to the chat: the app's own look (flat panel, 1px borders, muted chips) instead of a floating card. */
+body.docked{--frame:#fff;--fg:oklch(.141 .005 285.823);--muted:oklch(.552 .016 285.938);--pill:oklch(.967 .001 286.375);--hover:oklch(.967 .001 286.375);--line:oklch(.92 .004 286.32);--edge:oklch(.87 .005 286.32);--ring:oklch(.705 .015 286.067)}
+@media (prefers-color-scheme:dark){body.docked{--frame:#09090b;--fg:oklch(.985 0 0);--muted:oklch(.705 .015 286.067);--pill:oklch(.274 .006 286.033);--hover:oklch(.274 .006 286.033);--line:rgba(255,255,255,.1);--edge:rgba(255,255,255,.18);--ring:oklch(.552 .016 285.938)}}
+body.docked::before{content:"";position:absolute;left:0;top:0;bottom:0;width:${DOCK_EDGE}px;background:var(--edge)}
+body.docked .bar{height:${DOCK_BAR}px;padding:0 10px 0 12px;gap:2px;border-bottom:1px solid var(--line);left:${DOCK_EDGE}px}
+body.docked button{width:28px;height:28px;border-radius:6px;color:var(--muted);opacity:1}
+body.docked button:hover:not(:disabled){background:var(--hover);color:var(--fg)}
+body.docked button:disabled{opacity:.4}
+body.docked button svg{width:15px;height:15px}
+body.docked .addr{height:28px;margin:0 6px;padding:0 10px;gap:6px;border-radius:6px;background:var(--pill);box-shadow:none}
+body.docked .addr:hover{box-shadow:none}
+body.docked .addr.editing{box-shadow:0 0 0 2px var(--ring)}
+body.docked .text,body.docked input{font-size:12px}
+body.docked .host{font-weight:500}
+body.docked .tag{font-size:10px;padding:1px 6px}
+body.docked .agent{height:28px;max-width:40%;gap:6px;padding:0 8px 0 4px;border-radius:6px;font-size:12px}
+body.docked .agent .octo,body.docked .agent .octo svg{width:20px;height:20px}
+body.docked .agent:not(.busy):not(.attention){padding-right:4px}
+body.docked .agent:not(.busy):not(.attention) .action{display:none}
+body.docked .agent.busy{background:var(--pill);box-shadow:none}
+body.docked .card,body.docked .glow{display:none}
+body.docked .bar::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;opacity:0;transition:opacity .3s;background:linear-gradient(90deg,transparent,var(--coral),var(--blue),transparent) 0 0/40% 100% no-repeat;animation:sweep 1.4s ease-in-out infinite}
+body.docked.busy .bar::after{opacity:1}
+body.docked.attention .bar::after{opacity:1;background:linear-gradient(90deg,transparent,#f59e0b,transparent) 0 0/40% 100% no-repeat}
+@keyframes sweep{from{background-position:-40% 0}to{background-position:140% 0}}
+@media (prefers-reduced-motion:reduce){body.docked .bar::after{animation:none;background-size:100% 100%}}
 </style></head><body class="${process.platform}">
 <div class="bar">
   <div class="nav">
@@ -221,6 +331,7 @@ body.attention .glow{opacity:1;background:conic-gradient(from var(--angle),#fbbf
     <span class="shimmer"></span>
   </div>
   <div class="agent" id="agent" title="What the agent is doing"><span class="octo">${OCTOPUS_SVG}</span><span class="action" id="action"></span></div>
+  <button id="dock-close" title="Close the browser"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
 </div>
 <div class="glow"></div><div class="card"></div>
 <script>
@@ -233,6 +344,7 @@ const RELOAD = '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>'
 let state = {}
 let editing = false
 $('back').onclick = () => send('back')
+$('dock-close').onclick = () => send('close')
 $('forward').onclick = () => send('forward')
 $('reload').onclick = () => send(state.loading ? 'stop' : 'reload')
 $('addr').onclick = () => {
@@ -302,12 +414,12 @@ window.render = (s) => {
 </script></body></html>`
 
 function renderToolbar(): void {
-  const win = state.win
-  if (!win || win.isDestroyed()) return
-  win.setTitle(state.toolbar.title ? `${state.toolbar.title} · OctoCoder Browser` : 'OctoCoder Browser')
-  void win.webContents
-    .executeJavaScript(`window.render && window.render(${JSON.stringify(state.toolbar)})`)
-    .catch(() => {})
+  const frame = state.frame
+  const chrome = state.chrome
+  if (!frame || !frame.isAlive() || !chrome || chrome.isDestroyed()) return
+  const app = state.chatTitle ? `OctoCoder Browser · ${state.chatTitle}` : 'OctoCoder Browser'
+  frame.setTitle(state.toolbar.title ? `${state.toolbar.title} · ${app}` : app)
+  void chrome.executeJavaScript(`window.render && window.render(${JSON.stringify(state.toolbar)})`).catch(() => {})
 }
 
 /** Shows in the toolbar what the agent is doing ("Clicking “Sign in”"); busy=false when it is done. */
@@ -480,24 +592,20 @@ export async function passChallenge(page: WebContents, signal: AbortSignal): Pro
     if (signal.aborted) return ''
 
     // A person is needed: say so in the window, make it flash, and send a notification.
-    const win = state.win
+    const frame = state.frame
     activity('Needs you: complete the security check in the page', true, true)
-    if (win && !win.isDestroyed()) {
-      if (win.isMinimized()) win.restore()
-      if (!win.isVisible()) win.showInactive()
-      win.flashFrame(true)
+    if (frame?.isAlive()) {
+      frame.reveal()
+      frame.flash(true)
     }
     let notice: Notification | undefined
     if (Notification.isSupported()) {
       notice = new Notification({
         title: 'The browser needs you',
-        body: `${host} wants to check that a person is there (${first.vendor}). Complete the check in the OctoCoder Browser window so the agent can continue.`
+        body: `${host} wants to check that a person is there (${first.vendor}). Complete the check in the OctoCoder browser so the agent can continue.`
       })
       notice.on('click', () => {
-        if (win && !win.isDestroyed()) {
-          win.show()
-          win.focus()
-        }
+        if (frame?.isAlive()) frame.focus()
       })
       notice.show()
     }
@@ -508,7 +616,7 @@ export async function passChallenge(page: WebContents, signal: AbortSignal): Pro
       return `Note: this page is a ${first.vendor} human check that was not completed within ${Math.round(USER_WAIT_MS / 60_000)} minutes. Do not try to solve or get around it yourself. Ask the user to complete it in the browser window and then call browser_read, or use another source.`
     } finally {
       notice?.close()
-      if (win && !win.isDestroyed()) win.flashFrame(false)
+      if (frame?.isAlive()) frame.flash(false)
       activity('Reading the page')
     }
   }
@@ -526,22 +634,231 @@ function addressOrSearch(text: string): string {
   return `https://duckduckgo.com/?q=${encodeURIComponent(t)}`
 }
 
+// ---- The page's own dialogs (alert, confirm, prompt) -------------------------------------------------------------
+// Chromium would show them as native dialogs titled with the app's name. Instead a preload replaces the three
+// functions before the page's scripts run; each call waits (the page is blocked, as with a native dialog) while
+// a dialog is drawn over the page, inside the browser. Nobody answering for a few seconds picks the default, so an
+// unattended agent is not stuck.
+
+const DIALOG_CHANNEL = 'octo-browser-dialog'
+const DIALOG_TAG = '__octo_browser_dialog__'
+/** How long a dialog waits for the person before taking its default answer. */
+const DIALOG_WAIT_MS = 6000
+
+interface DialogRequest {
+  type: 'enabled' | 'alert' | 'confirm' | 'prompt'
+  message: string
+  def?: string
+}
+
+/** What a dialog answers when nobody does: the same answers the agent has always got. */
+function dialogDefault(req: DialogRequest): boolean | null {
+  return req.type === 'confirm' ? true : null
+}
+
+const DIALOG_PRELOAD = `
+const { contextBridge, ipcRenderer } = require('electron')
+const CHANNEL = ${JSON.stringify(DIALOG_CHANNEL)}
+let enabled = false
+try { enabled = ipcRenderer.sendSync(CHANNEL, { type: 'enabled', message: '' }) === true } catch (e) {}
+if (enabled) {
+  const ask = (type, message, def) => {
+    try {
+      return ipcRenderer.sendSync(CHANNEL, { type, message: String(message == null ? '' : message), def: def == null ? '' : String(def) })
+    } catch (e) { return null }
+  }
+  contextBridge.executeInMainWorld({
+    func: (ask) => {
+      const log = window.__octoDialogs || (window.__octoDialogs = [])
+      const clip = (m) => String(m == null ? '' : m)
+      window.alert = (m) => { log.push('alert: ' + clip(m)); ask('alert', m) }
+      window.confirm = (m) => {
+        const ok = ask('confirm', m) !== false
+        log.push('confirm (' + (ok ? 'OK' : 'cancelled') + '): ' + clip(m))
+        return ok
+      }
+      window.prompt = (m, d) => {
+        const r = ask('prompt', m, d)
+        log.push('prompt (' + (typeof r === 'string' ? 'answered' : 'cancelled') + '): ' + clip(m))
+        return typeof r === 'string' ? r : null
+      }
+    },
+    args: [ask]
+  })
+}
+`
+
+/** The preload's file (a preload has to be a file); rewritten when the code changes. */
+function dialogPreloadPath(): string {
+  const file = join(app.getPath('userData'), 'browser-dialogs-preload.js')
+  try {
+    if (!existsSync(file) || readFileSync(file, 'utf8') !== DIALOG_PRELOAD) writeFileSync(file, DIALOG_PRELOAD)
+  } catch {
+    // unwritable: the page then falls back to SILENCE_DIALOGS
+  }
+  return file
+}
+
+const DIALOG_HTML = `<!doctype html><html><head><meta charset="utf-8"><style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#1c1e2b;--mut:#6b6f85;--line:#e1e3ec;--accent:#f2648a;--accent-fg:#fff;--field:#f4f5f9}
+@media (prefers-color-scheme:dark){:root{--bg:#23242d;--fg:#e8e9f1;--mut:#9a9eb3;--line:#363845;--field:#1b1c23}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:transparent;font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;color:var(--fg);-webkit-user-select:none;user-select:none}
+.scrim{position:fixed;inset:0;background:rgba(15,17,28,.38);display:flex;align-items:flex-start;justify-content:center;padding-top:14vh}
+.card{width:min(420px,calc(100% - 32px));background:var(--bg);border:1px solid var(--line);border-radius:12px;box-shadow:0 18px 50px rgba(10,12,28,.35);overflow:hidden;animation:in .14s ease-out}
+@keyframes in{from{opacity:0;transform:translateY(-6px) scale(.98)}to{opacity:1;transform:none}}
+.body{padding:16px 18px 6px}
+.title{font-weight:600;font-size:13px;margin-bottom:8px;display:flex;align-items:center;gap:7px}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--accent)}
+.msg{white-space:pre-wrap;word-break:break-word;max-height:38vh;overflow:auto;user-select:text;-webkit-user-select:text}
+input{width:100%;margin-top:12px;padding:7px 9px;border:1px solid var(--line);border-radius:7px;background:var(--field);color:var(--fg);font:inherit;outline:none;user-select:text;-webkit-user-select:text}
+input:focus{border-color:var(--accent)}
+.row{display:flex;justify-content:flex-end;gap:8px;padding:12px 18px 14px}
+button{font:inherit;font-weight:500;padding:6px 16px;border-radius:7px;border:1px solid var(--line);background:var(--field);color:var(--fg);cursor:pointer}
+button.ok{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.bar{height:2px;background:var(--line)}
+.bar i{display:block;height:100%;width:100%;background:var(--accent);transform-origin:left;animation:run var(--ms) linear forwards}
+.bar.hold i{animation:none;opacity:0}
+@keyframes run{to{transform:scaleX(0)}}
+</style></head><body><div class="scrim"><div class="card" role="alertdialog" aria-modal="true">
+<div class="body"><div class="title"><span class="dot"></span><span id="host"></span></div><div class="msg" id="msg"></div><input id="in" hidden spellcheck="false"></div>
+<div class="row"><button id="no">Cancel</button><button id="yes" class="ok">OK</button></div>
+<div class="bar" id="bar"><i></i></div></div></div><script>
+const TAG=${JSON.stringify(DIALOG_TAG)}
+const $=(id)=>document.getElementById(id)
+const send=(m)=>console.log(TAG+JSON.stringify(m))
+let type='alert'
+function render(r){
+  type=r.type
+  $('host').textContent=r.host?r.host+' says':'This page says'
+  $('msg').textContent=r.message
+  $('no').hidden=type==='alert'
+  const input=$('in')
+  input.hidden=type!=='prompt'
+  input.value=r.def||''
+  document.documentElement.style.setProperty('--ms',r.ms+'ms')
+  $('bar').firstChild.style.animationDuration=r.ms+'ms'
+  ;(type==='prompt'?input:$('yes')).focus()
+  if(type==='prompt')input.select()
+}
+const answer=(ok)=>send({ok,value:type==='prompt'&&ok?$('in').value:null})
+$('yes').onclick=()=>answer(true)
+$('no').onclick=()=>answer(false)
+$('in').oninput=()=>{$('bar').classList.add('hold');send({hold:true})}
+document.addEventListener('keydown',(e)=>{
+  if(e.key==='Escape'){e.preventDefault();answer(type==='alert')}
+  else if(e.key==='Enter'&&e.target.tagName!=='BUTTON'){e.preventDefault();answer(true)}
+  else{$('bar').classList.add('hold');send({hold:true})}
+})
+</script></body></html>`
+
+let dialogQueue: Promise<unknown> = Promise.resolve()
+
+/** Shows the page's dialog over the page and resolves with what the person answered (or the default). */
+function askInBrowser(frame: Frame, page: WebContents, req: DialogRequest): Promise<boolean | string | null> {
+  const run = () => showDialog(frame, page, req)
+  const next = dialogQueue.then(run, run)
+  dialogQueue = next.catch(() => {})
+  return next
+}
+
+async function showDialog(frame: Frame, page: WebContents, req: DialogRequest): Promise<boolean | string | null> {
+  const fallback = dialogDefault(req)
+  if (!frame.isAlive() || page.isDestroyed()) return fallback
+  let host = ''
+  try {
+    host = new URL(page.getURL()).host
+  } catch {
+    // no address (about:blank)
+  }
+  const overlay = new WebContentsView({
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  })
+  overlay.setBackgroundColor('#00000000')
+  overlay.setBorderRadius(frame.kind === 'dock' ? 0 : CARD_RADIUS)
+  const wc = overlay.webContents
+  try {
+    return await new Promise<boolean | string | null>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const done = (value: boolean | string | null) => {
+        if (timer) clearTimeout(timer)
+        resolve(value)
+      }
+      wc.on('console-message', (event) => {
+        const message = (event as unknown as { message?: string }).message ?? ''
+        if (!message.startsWith(DIALOG_TAG)) return
+        let reply: { ok?: boolean; value?: string | null; hold?: boolean }
+        try {
+          reply = JSON.parse(message.slice(DIALOG_TAG.length))
+        } catch {
+          return
+        }
+        if (reply.hold) {
+          // Someone is typing: no more waiting.
+          if (timer) clearTimeout(timer)
+          timer = undefined
+        } else if (req.type === 'confirm') done(reply.ok === true)
+        else if (req.type === 'prompt') done(reply.ok ? (reply.value ?? '') : null)
+        else done(null)
+      })
+      wc.once('destroyed', () => done(fallback))
+      page.once('destroyed', () => done(fallback))
+      void wc
+        .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(DIALOG_HTML)}`)
+        .then(() => {
+          if (!frame.isAlive() || wc.isDestroyed()) return done(fallback)
+          frame.showOverlay(overlay)
+          return wc.executeJavaScript(
+            `render(${JSON.stringify({ type: req.type, host, message: req.message.slice(0, 4000), def: req.def, ms: DIALOG_WAIT_MS })})`
+          )
+        })
+        .then(() => {
+          if (!wc.isDestroyed()) wc.focus()
+          timer = setTimeout(() => done(fallback), DIALOG_WAIT_MS)
+        })
+        .catch(() => done(fallback))
+    })
+  } finally {
+    frame.hideOverlay()
+    if (!wc.isDestroyed()) wc.close()
+  }
+}
+
 /** What the agent's tools add to each page: dialogs that do not block, and the pointer's styles. */
 function prepare(page: WebContents): void {
   void page.executeJavaScript(SILENCE_DIALOGS).catch(() => {})
   void page.insertCSS(POINTER_CSS).catch(() => {})
 }
 
-/** The browser window, opened (without focus) if it is not open yet, and brought back if minimized. */
-export function browser(): Browser {
-  const open = openBrowser()
-  if (open) {
-    if (open.win.isMinimized()) open.win.restore()
-    if (!open.win.isVisible()) open.win.showInactive()
-    return open
-  }
-  setUpSession()
-  const theme = () => (nativeTheme.shouldUseDarkColors ? THEME.dark : THEME.light)
+/** The docked browser's backdrop is the same toolbar page, without room for window buttons and with a close button. */
+const DOCK_HTML = CHROME_HTML.replace(`<body class="${process.platform}">`, '<body class="docked">')
+const MIN_DOCK = 320
+const MIN_CHAT = 380
+
+const theme = () => (nativeTheme.shouldUseDarkColors ? THEME.dark : THEME.light)
+
+/** The main window, when the browser should be docked in it (the setting says so and the window is there). */
+function dockTarget(): BrowserWindow | undefined {
+  const h = host()
+  const win = h.mainWindow?.()
+  return h.placement?.().mode === 'side' && win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()
+    ? win
+    : undefined
+}
+
+interface Made {
+  frame: Frame
+  /** The page that holds the toolbar. */
+  chrome: WebContents
+}
+
+/** A window of its own: toolbar page filling it, the page view below the toolbar. */
+function makeWindow(view: WebContentsView, closed: () => void): Made {
   const win = new BrowserWindow({
     width: 1280 + 2 * FRAME,
     height: 860 + TOOLBAR_HEIGHT + FRAME,
@@ -572,19 +889,14 @@ export function browser(): Browser {
       nodeIntegration: false
     }
   })
-  const view = new WebContentsView({
-    webPreferences: {
-      partition: PARTITION,
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      // Keep rendering while in the background, or screenshots and timers stall.
-      backgroundThrottling: false
-    }
-  })
-  view.setBorderRadius(CARD_RADIUS)
-  view.setBackgroundColor('#ffffff')
+  // Each chat has its own window: stagger them so they do not sit exactly on top of each other.
+  const others = [...states.values()].filter((st) => st.frame?.kind === 'window' && st.frame.isAlive()).length
+  if (others) {
+    const [x, y] = win.getPosition()
+    win.setPosition(x + 30 * (others % 8), y + 30 * (others % 8))
+  }
   win.contentView.addChildView(view)
+  let overlay: WebContentsView | undefined
   const layout = () => {
     const [width, height] = win.getContentSize()
     view.setBounds({
@@ -593,6 +905,7 @@ export function browser(): Browser {
       width: Math.max(0, width - 2 * FRAME),
       height: Math.max(0, height - TOOLBAR_HEIGHT - FRAME)
     })
+    overlay?.setBounds(view.getBounds())
   }
   layout()
   win.on('resize', layout)
@@ -607,32 +920,245 @@ export function browser(): Browser {
       })
   }
   nativeTheme.on('updated', onTheme)
-
-  const page = view.webContents
-  const chrome = win.webContents
-  chrome.on('did-finish-load', renderToolbar)
-  // The toolbar's buttons and address bar, used by the person watching.
-  chrome.on('console-message', (event) => {
-    const message = (event as unknown as { message?: string }).message ?? ''
-    if (!message.startsWith(COMMAND_TAG)) return
-    let command: { cmd?: string; arg?: string }
-    try {
-      command = JSON.parse(message.slice(COMMAND_TAG.length))
-    } catch {
-      return
-    }
-    const history = page.navigationHistory
-    if (command.cmd === 'back' && history.canGoBack()) history.goBack()
-    else if (command.cmd === 'forward' && history.canGoForward()) history.goForward()
-    else if (command.cmd === 'reload') page.reload()
-    else if (command.cmd === 'stop') page.stop()
-    else if (command.cmd === 'go' && command.arg) void page.loadURL(addressOrSearch(command.arg)).catch(() => {})
+  void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(CHROME_HTML)}`)
+  win.once('ready-to-show', () => win.showInactive())
+  win.on('closed', () => {
+    nativeTheme.off('updated', onTheme)
+    closed()
   })
+  return {
+    chrome: win.webContents,
+    frame: {
+      kind: 'window',
+      isAlive: () => !win.isDestroyed(),
+      setTitle: (t) => win.setTitle(t),
+      reveal: () => {
+        if (win.isMinimized()) win.restore()
+        if (!win.isVisible()) win.showInactive()
+      },
+      flash: (on) => win.flashFrame(on),
+      focus: () => {
+        win.show()
+        win.focus()
+      },
+      close: () => win.close(),
+      showOverlay: (v) => {
+        if (win.isDestroyed()) return
+        overlay = v
+        win.contentView.addChildView(v)
+        layout()
+      },
+      hideOverlay: () => {
+        if (overlay && !win.isDestroyed()) {
+          try {
+            win.contentView.removeChildView(overlay)
+          } catch {
+            // already removed
+          }
+        }
+        overlay = undefined
+      }
+    }
+  }
+}
+
+// A docked browser belongs to its chat: it is shown only while that chat is on screen, and the chat window leaves
+// room for it only then.
+interface Dock {
+  layout(): void
+  setVisible(show: boolean): void
+}
+const docks = new Map<string, Dock>()
+
+/** Shows the dock of the chat on screen and hides the others; tells the chat window if there is one to make room for. */
+function applyActive(): void {
+  const active = host().activeChat
+  let open = false
+  for (const [id, dock] of docks) {
+    const show = !active || id === active
+    dock.setVisible(show)
+    if (show) open = true
+  }
+  host().dockChanged?.({ open })
+}
+host().onActiveChat = applyActive
+host().relayout = () => docks.forEach((d) => d.layout())
+host().closeChat = (id) => {
+  const st = states.get(id)
+  st?.frame?.close()
+  states.delete(id)
+}
+
+/**
+ * Docked to the right of the chat: a backdrop view (the toolbar page, which also draws the card and glow) over the
+ * strip the chat window leaves free, with the page view on top of it. The chat window gets the width through
+ * dockChanged and the setting, and resizing the strip calls host().relayout.
+ */
+function makeDock(main: BrowserWindow, view: WebContentsView, closed: () => void): Made {
+  const backdrop = new WebContentsView({
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  })
+  const background = () => (nativeTheme.shouldUseDarkColors ? DOCK_BACKGROUND.dark : DOCK_BACKGROUND.light)
+  backdrop.setBackgroundColor(background())
+  view.setBorderRadius(0)
+  main.contentView.addChildView(backdrop)
+  main.contentView.addChildView(view)
+  let overlay: WebContentsView | undefined
+  let visible = true
+  const id = state.chatId
+  const layout = () => {
+    if (main.isDestroyed()) return
+    const [cw, ch] = main.getContentSize()
+    const width = Math.round(Math.max(MIN_DOCK, Math.min(host().placement?.().width ?? 520, cw - MIN_CHAT)))
+    const x = cw - width
+    backdrop.setBounds({ x, y: 0, width, height: ch })
+    // Below the bar and right of the panel's border, filling the rest.
+    view.setBounds({
+      x: x + DOCK_EDGE,
+      y: DOCK_BAR,
+      width: Math.max(0, width - DOCK_EDGE),
+      height: Math.max(0, ch - DOCK_BAR)
+    })
+    overlay?.setBounds(view.getBounds())
+  }
+  layout()
+  docks.set(id, {
+    layout,
+    setVisible: (show) => {
+      visible = show
+      for (const v of overlay ? [overlay, view, backdrop] : [view, backdrop]) v.setVisible(show)
+    }
+  })
+  main.on('resize', layout)
+  const onTheme = () => backdrop.setBackgroundColor(background())
+  nativeTheme.on('updated', onTheme)
+  void backdrop.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(DOCK_HTML)}`)
+
+  let done = false
+  const finish = () => {
+    if (done) return
+    done = true
+    nativeTheme.off('updated', onTheme)
+    if (!main.isDestroyed()) {
+      main.off('resize', layout)
+      main.off('closed', finish)
+      for (const v of overlay ? [overlay, view, backdrop] : [view, backdrop]) {
+        try {
+          main.contentView.removeChildView(v)
+        } catch {
+          // already removed
+        }
+      }
+    }
+    if (!backdrop.webContents.isDestroyed()) backdrop.webContents.close()
+    docks.delete(id)
+    applyActive()
+    closed()
+  }
+  main.once('closed', finish)
+  applyActive()
+  return {
+    chrome: backdrop.webContents,
+    frame: {
+      kind: 'dock',
+      isAlive: () => !done && !main.isDestroyed(),
+      setTitle: () => {},
+      reveal: () => {
+        if (main.isMinimized()) main.restore()
+        if (!main.isVisible()) main.showInactive()
+      },
+      flash: (on) => main.flashFrame(on),
+      focus: () => {
+        main.show()
+        main.focus()
+      },
+      close: finish,
+      showOverlay: (v) => {
+        if (done || main.isDestroyed()) return
+        overlay = v
+        main.contentView.addChildView(v)
+        v.setVisible(visible)
+        layout()
+      },
+      hideOverlay: () => {
+        if (overlay && !main.isDestroyed()) {
+          try {
+            main.contentView.removeChildView(overlay)
+          } catch {
+            // already removed
+          }
+        }
+        overlay = undefined
+      }
+    }
+  }
+}
+
+/** The browser, opened (without focus) if it is not open yet, and brought back if minimized. */
+export function browser(): Browser {
+  const open = openBrowser()
+  if (open) {
+    open.frame.reveal()
+    return open
+  }
+  setUpSession()
+  const view = new WebContentsView({
+    webPreferences: {
+      partition: PARTITION,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      // Keep rendering while in the background, or screenshots and timers stall.
+      backgroundThrottling: false,
+      // Replaces alert/confirm/prompt before the page's own scripts run (see DIALOG_PRELOAD).
+      preload: dialogPreloadPath()
+    }
+  })
+  view.setBorderRadius(CARD_RADIUS)
+  view.setBackgroundColor('#ffffff')
+  const page = view.webContents
+  const closed = bind(() => {
+    if (!page.isDestroyed()) page.close()
+    if (state.page === page) {
+      state.frame = undefined
+      state.chrome = undefined
+      state.page = undefined
+    }
+  })
+  const docked = dockTarget()
+  const { frame, chrome } = docked ? makeDock(docked, view, closed) : makeWindow(view, closed)
+  chrome.on(
+    'did-finish-load',
+    bind(() => renderToolbar())
+  )
+  // The toolbar's buttons and address bar, used by the person watching.
+  chrome.on(
+    'console-message',
+    bind((event: unknown) => {
+      const message = (event as { message?: string }).message ?? ''
+      if (!message.startsWith(COMMAND_TAG)) return
+      let command: { cmd?: string; arg?: string }
+      try {
+        command = JSON.parse(message.slice(COMMAND_TAG.length))
+      } catch {
+        return
+      }
+      const history = page.navigationHistory
+      if (command.cmd === 'back' && history.canGoBack()) history.goBack()
+      else if (command.cmd === 'forward' && history.canGoForward()) history.goForward()
+      else if (command.cmd === 'reload') page.reload()
+      else if (command.cmd === 'stop') page.stop()
+      else if (command.cmd === 'go' && command.arg) void page.loadURL(addressOrSearch(command.arg)).catch(() => {})
+      else if (command.cmd === 'close' && frame.kind === 'dock') frame.close()
+    })
+  )
   // The toolbar never goes anywhere else.
   chrome.on('will-navigate', (e) => e.preventDefault())
   chrome.setWindowOpenHandler(() => ({ action: 'deny' }))
-  void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(CHROME_HTML)}`)
-
   recordNetwork(page)
   page.setAudioMuted(true)
   // Pop-ups and target=_blank links open in this window instead.
@@ -642,10 +1168,29 @@ export function browser(): Browser {
   })
   // "Leave this page?" never blocks navigation.
   page.on('will-prevent-unload', (e) => e.preventDefault())
-  page.on('dom-ready', () => {
-    if (!state.handsOff) prepare(page)
-  })
-  const sync = () => {
+  // The page's alert/confirm/prompt: shown as a dialog inside the browser instead of a native one named after the app.
+  page.ipc.on(
+    DIALOG_CHANNEL,
+    bind((event: Electron.IpcMainEvent, req: DialogRequest | undefined) => {
+      const answer = (value: boolean | string | null) => {
+        try {
+          event.returnValue = value
+        } catch {
+          // the page is gone
+        }
+      }
+      if (req?.type === 'enabled') return answer(!state.handsOff)
+      if (!req || state.handsOff || typeof req.message !== 'string') return answer(null)
+      void askInBrowser(frame, page, req).then(answer, () => answer(dialogDefault(req)))
+    })
+  )
+  page.on(
+    'dom-ready',
+    bind(() => {
+      if (!state.handsOff) prepare(page)
+    })
+  )
+  const sync = bind(() => {
     if (page.isDestroyed()) return
     const url = page.getURL()
     rememberUrls([url])
@@ -656,7 +1201,7 @@ export function browser(): Browser {
     state.toolbar.canBack = page.navigationHistory.canGoBack()
     state.toolbar.canForward = page.navigationHistory.canGoForward()
     renderToolbar()
-  }
+  })
   for (const event of [
     'did-navigate',
     'did-navigate-in-page',
@@ -665,32 +1210,27 @@ export function browser(): Browser {
     'did-stop-loading'
   ] as const)
     page.on(event as 'did-stop-loading', sync)
-  page.on('page-favicon-updated', (_e, favicons) => {
-    state.toolbar.favicon = favicons.find((f) => /^(https?|data):/i.test(f)) ?? ''
-    renderToolbar()
-  })
+  page.on(
+    'page-favicon-updated',
+    bind((_e: unknown, favicons: string[]) => {
+      state.toolbar.favicon = favicons.find((f) => /^(https?|data):/i.test(f)) ?? ''
+      renderToolbar()
+    })
+  )
 
-  win.once('ready-to-show', () => win.showInactive())
-  win.on('closed', () => {
-    nativeTheme.off('updated', onTheme)
-    if (!page.isDestroyed()) page.close()
-    if (state.win === win) {
-      state.win = undefined
-      state.page = undefined
-    }
-  })
-  state.win = win
+  state.frame = frame
+  state.chrome = chrome
   state.page = page
   state.pointer = undefined
   state.toolbar = blankToolbar()
   void page.loadURL('about:blank')
-  return { win, page }
+  return { frame, page }
 }
 
 /** The window if it is open, without opening one. */
 export function openBrowser(): Browser | undefined {
-  const { win, page } = state
-  return win && !win.isDestroyed() && page && !page.isDestroyed() ? { win, page } : undefined
+  const { frame, page } = state
+  return frame?.isAlive() && page && !page.isDestroyed() ? { frame, page } : undefined
 }
 
 /** Moves, labels or clicks the agent's pointer drawn on the page. Never fails the action it illustrates. */
@@ -1809,7 +2349,14 @@ export function recordNetwork(page: WebContents): void {
   const log: NetLog =
     state.net?.page === page
       ? state.net
-      : { page, ready: Promise.resolve(), entries: [], byRequest: new Map(), next: 1, pageNo: 1 }
+      : {
+          page,
+          ready: Promise.resolve(),
+          entries: [],
+          byRequest: new Map(),
+          next: 1,
+          pageNo: 1
+        }
   state.net = log
   const dbg = page.debugger
   try {
@@ -1818,7 +2365,10 @@ export function recordNetwork(page: WebContents): void {
     return // someone else is debugging the page (e.g. DevTools is open): no log until it lets go
   }
   log.ready = dbg
-    .sendCommand('Network.enable', { maxTotalBufferSize: 50_000_000, maxResourceBufferSize: 10_000_000 })
+    .sendCommand('Network.enable', {
+      maxTotalBufferSize: 50_000_000,
+      maxResourceBufferSize: 10_000_000
+    })
     .catch(() => {})
   void dbg
     .sendCommand('Page.getFrameTree')
@@ -1845,8 +2395,9 @@ export function recordNetwork(page: WebContents): void {
     e.responseHeaders = flatHeaders(r.headers)
   }
 
+  const owner = stateFor(chats.getStore() ?? '')
   dbg.on('message', (_event, method, params: any) => {
-    if (log !== state.net) return
+    if (log !== owner.net) return
     switch (method) {
       case 'Network.requestWillBeSent': {
         const prev = log.byRequest.get(params.requestId)
@@ -1869,7 +2420,10 @@ export function recordNetwork(page: WebContents): void {
           requestHeaders: flatHeaders(params.request?.headers),
           postData: params.request?.postData,
           hasPostData: !!params.request?.hasPostData,
-          initiator: init?.url ?? init?.stack?.callFrames?.[0]?.url ?? (init?.type && init.type !== 'other' ? init.type : undefined)
+          initiator:
+            init?.url ??
+            init?.stack?.callFrames?.[0]?.url ??
+            (init?.type && init.type !== 'other' ? init.type : undefined)
         })
         break
       }
@@ -1893,7 +2447,11 @@ export function recordNetwork(page: WebContents): void {
         const e = log.byRequest.get(params.requestId)
         if (e) {
           e.t1 = params.timestamp
-          e.failed = params.canceled ? 'cancelled' : params.blockedReason ? `blocked (${params.blockedReason})` : params.errorText || 'failed'
+          e.failed = params.canceled
+            ? 'cancelled'
+            : params.blockedReason
+              ? `blocked (${params.blockedReason})`
+              : params.errorText || 'failed'
         }
         break
       }
@@ -1945,7 +2503,9 @@ export async function responseBody(entry: NetEntry): Promise<{ body: string; bas
   if (entry.t1 === undefined) return 'No body yet: the response is still loading.'
   if (log.byRequest.get(entry.requestId) !== entry) return 'No body: the browser no longer has it.'
   try {
-    const r = (await log.page.debugger.sendCommand('Network.getResponseBody', { requestId: entry.requestId })) as {
+    const r = (await log.page.debugger.sendCommand('Network.getResponseBody', {
+      requestId: entry.requestId
+    })) as {
       body: string
       base64Encoded: boolean
     }

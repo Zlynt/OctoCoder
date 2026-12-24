@@ -238,7 +238,7 @@ export function Composer({
             value={text}
             rows={1}
             placeholder={placeholder ?? t('Message {name}…  (Enter to send, Shift+Enter for a new line)', { name: 'OctoCoder' })}
-            className="max-h-60 min-h-10 flex-1 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
+            className="max-h-60 min-h-10 min-w-32 flex-1 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
             onChange={(e) => update(e.target.value)}
             onPaste={(e) => {
               const files = [...e.clipboardData.files].filter((f) => imageTypeOf(f))
@@ -259,7 +259,7 @@ export function Composer({
             onValueChange={(v) => onEffortChange(v === 'default' ? undefined : (v as ThinkingEffort))}
             disabled={!chatId || running}
           >
-            <SelectTrigger size="sm" className="h-9 w-auto shrink-0 gap-1.5 rounded-xl border-0 text-xs shadow-none" title={t('Thinking effort for this chat')}>
+            <SelectTrigger size="sm" className="h-9 w-auto max-w-56 min-w-9 shrink gap-1.5 rounded-xl border-0 text-xs shadow-none" title={t('Thinking effort for this chat')}>
               <Brain className="size-3.5" />
               <SelectValue />
             </SelectTrigger>

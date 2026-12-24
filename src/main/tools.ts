@@ -6,6 +6,9 @@ import os from 'node:os'
 import type { QuestionAnswer, Settings, ToolInfo, ToolPermission, UserQuestion } from '@shared/types'
 
 export interface ToolContext {
+  /** The chat that started this work (for a delegated agent, the chat it was delegated from). */
+  chatId: string
+  chatTitle: string
   workspaceDir: string
   signal: AbortSignal
   resolvePath(p: unknown): string
@@ -19,6 +22,15 @@ export interface ToolContext {
     checkEditable(file: string): Promise<string | null>
     /** Saves the file's current content for undo. Call before changing it. */
     backup(file: string): Promise<void>
+  }
+  /** The tools folder and the loaded tools, for tools that create tools. */
+  toolbox: {
+    /** The tools folder from Settings. */
+    dir: string
+    /** Loaded tools: name and the file (inside the folder) that defines it. */
+    list(): Array<{ name: string; file?: string }>
+    /** Reloads the folder now; resolves with the load errors (file, message). */
+    reload(): Promise<Array<{ file: string; message: string }>>
   }
 }
 
