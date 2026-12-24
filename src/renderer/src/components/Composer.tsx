@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUp, Brain, ChevronUp, FoldVertical, ImagePlus, Square, X } from 'lucide-react'
+import { ArrowUp, Brain, ChevronUp, FoldVertical, ImagePlus, Sparkles, Square, X } from 'lucide-react'
 import { formatPercent, formatTokens, type SliceKey, type TokenStats } from '@shared/tokens'
 import { Donut, DonutCenter, Legend } from '@/components/TokenPie'
-import { IMAGE_MIME_TYPES, MAX_IMAGES_PER_MESSAGE, THINKING_EFFORTS, type ImageUpload, type ThinkingEffort } from '@shared/types'
+import { IMAGE_MIME_TYPES, MAX_IMAGES_PER_MESSAGE, THINKING_EFFORTS, type ImageUpload, type SkillInfo, type ThinkingEffort } from '@shared/types'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { Thumb } from '@/components/ImageView'
@@ -13,6 +14,8 @@ import { EFFORT_NAMES, useI18n } from '@/lib/i18n'
 
 interface Props {
   chatId: string | null
+  /** The agent the message goes to: its skills can be picked. */
+  agentId?: string
   running: boolean
   placeholder?: string
   effort?: ThinkingEffort
@@ -23,7 +26,7 @@ interface Props {
   stats?: TokenStats
   /** Text and images to put in the box (set after a rewind); a new nonce replaces what is there. */
   seed?: { chatId: string; text: string; images?: ImageUpload[]; nonce: number }
-  onSend: (text: string, images: ImageUpload[]) => void
+  onSend: (text: string, images: ImageUpload[], skills: string[]) => void
   /** Summarizes the conversation to free up context ("/compact [focus]" or the meter's button); unset when there is nothing to compact. */
   onCompact?: (instructions: string) => void
   onStop: () => void
@@ -43,6 +46,7 @@ const ACCEPT = IMAGE_MIME_TYPES.join(',')
 
 export function Composer({
   chatId,
+  agentId,
   running,
   placeholder,
   effort,
@@ -62,6 +66,11 @@ export function Composer({
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [problem, setProblem] = useState('')
   const [dragging, setDragging] = useState(false)
+  // Skills the user can pick for this message (the agent's), and the ones picked so far.
+  const [skillList, setSkillList] = useState<SkillInfo[]>([])
+  const [picked, setPicked] = useState<string[]>([])
+  const [menuIndex, setMenuIndex] = useState(0)
+  const [menuClosed, setMenuClosed] = useState(false)
   const ref = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   // The latest values, for the window-level drop handlers below.
@@ -72,8 +81,31 @@ export function Composer({
     setText(chatId ? (drafts.current.get(chatId) ?? '') : '')
     setAttachments(chatId ? (imageDrafts.current.get(chatId) ?? []) : [])
     setProblem('')
+    setPicked([])
     ref.current?.focus()
   }, [chatId])
+
+  const loadSkills = () => {
+    window.octo.listSkills(agentId).then(setSkillList, () => setSkillList([]))
+  }
+  useEffect(loadSkills, [agentId, chatId]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Typing "/" at the start suggests skills ("/res" finds "Deep Research").
+  const slash = /^\/([^\s]*)$/.exec(text)
+  const suggestions =
+    slash && !menuClosed
+      ? skillList.filter(
+          (s) => !picked.includes(s.name) && s.name.toLowerCase().replace(/\s+/g, '-').includes(slash[1].toLowerCase())
+        )
+      : []
+  useEffect(() => setMenuIndex(0), [slash?.[1]])
+  useEffect(() => setMenuClosed(false), [slash === null])
+
+  const pick = (name: string) => {
+    setPicked((p) => (p.includes(name) ? p : [...p, name]))
+    if (slash) update('')
+    ref.current?.focus()
+  }
 
   useEffect(() => {
     if (!seed || seed.chatId !== chatId) return
@@ -175,8 +207,9 @@ export function Composer({
       setProblem('')
       return
     }
-    onSend(value, attachments.map((a) => a.upload))
+    onSend(value, attachments.map((a) => a.upload), picked)
     update('')
+    setPicked([])
     updateAttachments([])
     setProblem('')
   }
@@ -204,7 +237,53 @@ export function Composer({
           e.target.value = '' // picking the same file again must still fire
         }}
       />
-      <div className="rounded-2xl border bg-card shadow-sm focus-within:ring-2 focus-within:ring-ring/40">
+      <div className="relative rounded-2xl border bg-card shadow-sm focus-within:ring-2 focus-within:ring-ring/40">
+        {suggestions.length > 0 && (
+          <div
+            role="listbox"
+            className="absolute right-2 bottom-full left-2 z-30 mb-2 max-h-64 overflow-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-md"
+          >
+            <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">{t('Skills')}</div>
+            {suggestions.map((s, i) => (
+              <button
+                key={s.name}
+                type="button"
+                role="option"
+                aria-selected={i === menuIndex}
+                className={cn('flex w-full items-start gap-2 rounded-lg px-2 py-1.5 text-left', i === menuIndex && 'bg-accent')}
+                onMouseEnter={() => setMenuIndex(i)}
+                onMouseDown={(e) => {
+                  e.preventDefault()
+                  pick(s.name)
+                }}
+              >
+                <Sparkles className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0">
+                  <span className="block text-sm font-medium">{s.name}</span>
+                  <span className="line-clamp-2 block text-xs text-muted-foreground">{s.description}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+        {picked.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 px-3 pt-3">
+            {picked.map((name) => (
+              <span key={name} className="flex items-center gap-1 rounded-md bg-muted py-0.5 pr-1 pl-2 text-xs">
+                <Sparkles className="size-3 text-muted-foreground" />
+                {name}
+                <button
+                  type="button"
+                  className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+                  title={t('Remove')}
+                  onClick={() => setPicked(picked.filter((n) => n !== name))}
+                >
+                  <X className="size-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
         {attachments.length > 0 && (
           <div className="flex flex-wrap gap-2 px-3 pt-3">
             {attachments.map((a) => (
@@ -233,6 +312,31 @@ export function Composer({
           >
             <ImagePlus />
           </Button>
+          {skillList.length > 0 && (
+            <DropdownMenu onOpenChange={(open) => open && loadSkills()}>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="size-9 shrink-0 rounded-xl text-muted-foreground"
+                  title={t('Use a skill for this message (or type /)')}
+                >
+                  <Sparkles />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="max-w-80">
+                <DropdownMenuLabel>{t('Skills')}</DropdownMenuLabel>
+                {skillList.map((s) => (
+                  <DropdownMenuItem key={s.name} disabled={picked.includes(s.name)} onSelect={() => pick(s.name)} className="items-start">
+                    <span className="min-w-0">
+                      <span className="block text-sm font-medium">{s.name}</span>
+                      <span className="line-clamp-2 block text-xs text-muted-foreground">{s.description}</span>
+                    </span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
           <Textarea
             ref={ref}
             value={text}
@@ -248,6 +352,23 @@ export function Composer({
               void addFiles(files)
             }}
             onKeyDown={(e) => {
+              if (suggestions.length && !e.nativeEvent.isComposing) {
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault()
+                  setMenuIndex((i) => (i + (e.key === 'ArrowDown' ? 1 : suggestions.length - 1)) % suggestions.length)
+                  return
+                }
+                if (e.key === 'Enter' || e.key === 'Tab') {
+                  e.preventDefault()
+                  pick(suggestions[Math.min(menuIndex, suggestions.length - 1)].name)
+                  return
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  setMenuClosed(true)
+                  return
+                }
+              }
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault()
                 submit()

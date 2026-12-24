@@ -39,6 +39,7 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { claudeEditDiff, diffCounts, diffLineKind } from '@/lib/diff'
 import { parseMcpToolName } from '@/lib/mcp'
+import { isHtmlPath, useOpenHtml } from '@/lib/openHtml'
 import { cn } from '@/lib/utils'
 import { N_, localeTag, useI18n } from '@/lib/i18n'
 
@@ -116,6 +117,8 @@ function summary(raw: string): string {
   return first === undefined ? '' : String(first)
 }
 
+const FILE_TOOLS = new Set(['write_file', 'edit_file', 'Write', 'Edit', 'MultiEdit'])
+
 const STATUS: Record<ToolMessage['status'], { label: string; className: string }> = {
   pending: { label: N_('Queued'), className: 'text-muted-foreground' },
   'awaiting-approval': { label: N_('Needs approval'), className: 'border-amber-500/40 text-amber-500' },
@@ -151,6 +154,10 @@ export const ToolCard = memo(function ToolCard({ message, agents, onDecision, on
   const diff = message.diff ?? claudeEditDiff(message.name, parseArgs(message.args))
   const counts = diff ? diffCounts(diff) : null
   const busy = message.status === 'running' || message.status === 'pending'
+  // An HTML page the agent wrote or changed can be opened in the chat's browser.
+  const openHtml = useOpenHtml()
+  const written = FILE_TOOLS.has(message.name) ? parseArgs(message.args) : null
+  const htmlFile = [written?.path, written?.file_path].find((p): p is string => typeof p === 'string' && isHtmlPath(p))
 
   return (
     <div
@@ -187,6 +194,19 @@ export const ToolCard = memo(function ToolCard({ message, agents, onDecision, on
           <span className="shrink-0 font-mono text-xs">
             <span className="text-emerald-500">+{counts.added}</span>{' '}
             <span className="text-red-500">−{counts.removed}</span>
+          </span>
+        )}
+        {htmlFile && openHtml && message.status === 'done' && (
+          <span
+            role="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              openHtml(htmlFile)
+            }}
+            className="flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-sky-500 hover:bg-sky-500/10"
+            title={t('Open in the browser')}
+          >
+            <Globe className="size-3" /> {t('Open')}
           </span>
         )}
         {message.childChatId && (

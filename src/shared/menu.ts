@@ -69,6 +69,7 @@ export const MENU_LABELS = [
   'Agent Memory',
   'Automations',
   'Tools',
+  'Skills',
   'MCP Servers',
   'Close Window',
   // Edit

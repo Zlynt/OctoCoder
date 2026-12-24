@@ -224,6 +224,11 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
                   onChange={(v) => set('toolsDir', v)}
                 />
                 <FolderField
+                  label={t('Skills folder (one folder with a SKILL.md per skill)')}
+                  value={draft.skillsDir}
+                  onChange={(v) => set('skillsDir', v)}
+                />
+                <FolderField
                   label={t('MCP config folder (one .json file per server)')}
                   value={draft.mcpConfigDir}
                   onChange={(v) => set('mcpConfigDir', v)}

@@ -14,6 +14,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { useAgentsState, useAutomationsState } from '@/lib/live'
 import { cleanIpcError, useMcpState } from '@/lib/mcp'
 import { useChatStore } from '@/lib/store'
+import { OpenHtmlContext } from '@/lib/openHtml'
 import { activeHistory, tokenStats } from '@shared/tokens'
 import { MENU_LABELS, type MenuCommand } from '@shared/menu'
 import { cn } from '@/lib/utils'
@@ -124,11 +125,11 @@ export default function App() {
   )
 
   const send = useCallback(
-    async (text: string, images?: ImageUpload[]) => {
+    async (text: string, images?: ImageUpload[], skills?: string[]) => {
       setSendError('')
       try {
         const id = store.activeId ?? (await newChat())
-        await window.octo.send(id, text, images)
+        await window.octo.send(id, text, images, skills)
       } catch (err) {
         setSendError(cleanIpcError(err))
       }
@@ -275,7 +276,17 @@ export default function App() {
     )
   }
 
+  /** HTML pages named in the chat (written by the agent, or a link or path in a message) open in its browser. */
+  const openHtml = useCallback(
+    (target: string) => {
+      if (!store.activeId) return
+      window.octo.openHtml(store.activeId, target).catch((err) => setSendError(cleanIpcError(err)))
+    },
+    [store.activeId]
+  )
+
   return (
+    <OpenHtmlContext.Provider value={openHtml}>
     <TooltipProvider delayDuration={400}>
       <div className="relative flex h-full overflow-hidden" style={{ paddingRight: dockPx }}>
         {dockOpen && (
@@ -462,6 +473,7 @@ export default function App() {
 
               <Composer
                 chatId={store.activeId}
+                agentId={agent?.id}
                 stats={stats}
                 seed={seed}
                 running={store.running}
@@ -469,7 +481,7 @@ export default function App() {
                 defaultEffort={agent?.effort}
                 onEffortChange={(e) => active && void store.setEffort(active.id, e)}
                 placeholder={t('Message {name}…  (Enter to send, Shift+Enter for a new line)', { name: agent?.name ?? 'OctoCoder' })}
-                onSend={(t, images) => void send(t, images)}
+                onSend={(t, images, skills) => void send(t, images, skills)}
                 onCompact={compactable ? (instructions) => void compact(instructions) : undefined}
                 onStop={() => store.activeId && void window.octo.stop(store.activeId)}
               />
@@ -493,6 +505,7 @@ export default function App() {
         />
       )}
     </TooltipProvider>
+    </OpenHtmlContext.Provider>
   )
 }
 

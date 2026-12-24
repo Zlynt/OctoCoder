@@ -2,6 +2,9 @@
 // Chromium window (see _browser.ts). Unlike fetch_url it runs the page's JavaScript, so it works with
 // web apps, sites that need a login (sign in yourself in the window; cookies are kept) and forms.
 
+import { existsSync, statSync } from 'node:fs'
+import { extname } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { nativeImage, type NativeImage, type WebContents } from 'electron'
 import type { ToolContext, ToolDefinition } from './octocoder'
 import { clampInt, truncate } from './_util'
@@ -114,6 +117,13 @@ async function afterAction(signal: AbortSignal, status: string, maxChars: unknow
   return `${status}${takeDownloadNote()}\n\n${page}`
 }
 
+/** The file: address of a local HTML file; throws if it is not one. */
+function localHtml(file: string): string {
+  if (!/^\.(html?|xhtml)$/i.test(extname(file))) throw new Error('file must be an .html or .htm file')
+  if (!existsSync(file) || !statSync(file).isFile()) throw new Error(`There is no file at ${file}`)
+  return pathToFileURL(file).href
+}
+
 const open: ToolDefinition = {
   name: 'browser_open',
   description:
@@ -121,6 +131,7 @@ const open: ToolDefinition = {
     "Browse the way a person does: start from a web search (query), a site's home page, or an address the user gave you; then move around by clicking links and buttons (browser_act), using the site's own search box, menus and filters. " +
     'Do not make up deep addresses (like site.com/some/page?id=...) from memory: they are often wrong or out of date, and are refused unless you saw them as a link. ' +
     'Returns the page as text in which every link, button, field and picture is numbered, e.g. [12 link "Docs" → /docs], [13 input type=email "Email" value=""]; use those numbers with browser_act. ' +
+    'Pass file to open a local HTML file (for example one you wrote) and see how it looks and behaves. ' +
     'Prefer fetch_url for plain documents and APIs; use the browser for web apps, pages that need JavaScript or a login, forms and clicking through sites. The user can see the browser window and may sign in to sites in it. ' +
     'Some sites show a security check first (Cloudflare "Just a moment…", "verify you are human", CAPTCHAs): the browser waits for it to pass and, when a person is needed, asks the user to complete it, then gives you the page. Never try to solve or get around these checks yourself. ' +
     UNTRUSTED,
@@ -137,6 +148,11 @@ const open: ToolDefinition = {
         description:
           "Address to open: a site's home page (e.g. github.com), an address the user gave you, or one you saw as a link. https:// is added if missing."
       },
+      file: {
+        type: 'string',
+        description:
+          'Path of a local HTML file (.html or .htm, relative to the workspace) to open, e.g. a page you just wrote, to look at it or test it.'
+      },
       given_by_user: {
         type: 'boolean',
         description: 'true when the user wrote this exact address in the conversation'
@@ -145,17 +161,20 @@ const open: ToolDefinition = {
     }
   },
   defaults: { enabled: true, autoApprove: true },
-  run: ({ url, query, given_by_user, max_chars }, { signal }) =>
+  run: ({ url, query, file, given_by_user, max_chars }, { signal, resolvePath }) =>
     exclusive(async () => {
       const search = typeof query === 'string' ? query.trim() : ''
-      if (!search && !(typeof url === 'string' && url.trim()))
-        throw new Error('Give query (to search the web) or url (a home page, or an address the user gave you)')
-      const target = search ? SEARCH_URL + encodeURIComponent(search) : normalizeUrl(url)
-      if (!search && !given_by_user && !ALLOW_GUESSED_URLS) {
+      const local = typeof file === 'string' && file.trim() ? localHtml(resolvePath(file)) : ''
+      if (!search && !local && !(typeof url === 'string' && url.trim()))
+        throw new Error(
+          'Give query (to search the web), url (a home page, or an address the user gave you) or file (a local HTML file)'
+        )
+      const target = local || (search ? SEARCH_URL + encodeURIComponent(search) : normalizeUrl(url))
+      if (!search && !local && !given_by_user && !ALLOW_GUESSED_URLS) {
         const problem = guessedUrl(target)
         if (problem) return problem
       }
-      activity(search ? `Searching for “${search.slice(0, 50)}”` : `Opening ${target}`)
+      activity(search ? `Searching for “${search.slice(0, 50)}”` : local ? 'Opening the file' : `Opening ${target}`)
       await navigate(browser().page, target, signal)
       activity('Reading the page')
       return (await readPage(signal, { maxChars: max_chars })) + takeDownloadNote()

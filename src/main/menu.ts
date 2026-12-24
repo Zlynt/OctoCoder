@@ -78,6 +78,7 @@ export class AppMenu {
       ['Agent Memory', settings.memoryDir],
       ['Automations', settings.automationsDir],
       ['Tools', settings.toolsDir],
+      ['Skills', settings.skillsDir],
       ['MCP Servers', settings.mcpConfigDir]
     ]
 

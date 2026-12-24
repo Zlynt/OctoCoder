@@ -13,6 +13,7 @@ import { CheckpointManager } from './checkpoints'
 import { ModelGate, modelLimit } from './modelGate'
 import { callSignature, looksUnfinished, resolveBudget, RunGuard, type LoopVerdict } from './loopGuard'
 import { formatMemory, MemoryStore } from './memory'
+import { formatSkills, type Skill, type SkillStore } from './skills'
 import { addNode, addToGraph, emptyKnowledge, formatKnowledge, listNodes, nodeDetail, normalizeKnowledge, removeFromGraph, removeNode, searchKnowledge, updateNode } from '@shared/knowledge'
 import { parseToolArgs, resolveTool, validateArgs } from './toolArgs'
 import { PERMISSION_SERVER_NAME, registerPermissionHandler, type ExtraTools, type PermissionDecision, type PermissionRequest } from './permissionServer'
@@ -98,6 +99,7 @@ const FALLBACK_AGENT: AgentDefinition = {
 
 interface EngineDeps {
   store: ChatStore
+  skills: SkillStore
   getAgents: () => AgentDefinition[]
   getSettings: () => Settings
   setSettings: (patch: Partial<Settings>) => Settings
@@ -252,13 +254,36 @@ export class ChatEngine {
     if (chat.archived) this.archive(chat.id, false)
   }
 
-  send(chatId: string, text: string, uploads?: ImageUpload[]): void {
+  send(chatId: string, text: string, uploads?: ImageUpload[], skillNames?: string[]): void {
     const chat = this.requireIdle(chatId)
     if (!text.trim() && !uploads?.length) throw new Error('Write a message or attach an image')
     if ((uploads?.length ?? 0) > MAX_IMAGES_PER_MESSAGE) throw new Error(`At most ${MAX_IMAGES_PER_MESSAGE} images per message`)
     const images = this.deps.images.saveUploads(uploads)
     this.unarchive(chat)
-    this.push(chat, { id: uid(), role: 'user', content: text, ...(images.length ? { images } : {}), createdAt: Date.now() })
+    // Skills the user picked for this message: their instructions go to the model with it.
+    const allowed = this.skillsFor(this.agentFor(chat))
+    const picked = [...new Set(skillNames ?? [])].flatMap((n) => {
+      const hit = allowed.find((s) => s.name.toLowerCase() === n.trim().toLowerCase())
+      const loaded = hit && this.deps.skills.load(hit.name)
+      return loaded ? [loaded] : []
+    })
+    const skillText = picked.length
+      ? 'The user chose these skills for this message. Follow them.\n\n' +
+        picked
+          .map(
+            (s) =>
+              `<skill name="${s.name}" folder="${s.dir}">\n${s.body}\n${s.files.length ? `Files in the folder: ${s.files.join(', ')}\n` : ''}</skill>`
+          )
+          .join('\n\n')
+      : undefined
+    this.push(chat, {
+      id: uid(),
+      role: 'user',
+      content: text,
+      ...(images.length ? { images } : {}),
+      ...(picked.length ? { skills: picked.map((s) => s.name), skillText } : {}),
+      createdAt: Date.now()
+    })
     void this.run(chat)
   }
 
@@ -423,7 +448,44 @@ export class ChatEngine {
     if (chat && agent.knowledge !== false && agentHarness(agent, this.deps.getSettings()) === 'openai') {
       for (const t of this.knowledgeTools(chat)) if (!tools.some((x) => x.name === t.name)) tools.push(t)
     }
+    if (this.skillsFor(agent).length && agentHarness(agent, this.deps.getSettings()) === 'openai') {
+      for (const t of this.skillTools(agent)) if (!tools.some((x) => x.name === t.name)) tools.push(t)
+    }
     return [...tools, ...this.delegationTools(agent, chain)]
+  }
+
+  /** The skills an agent may use: all of them, or the ones named in its definition. */
+  skillsFor(agent: AgentDefinition): Skill[] {
+    const all = this.deps.skills.list()
+    if (!agent.skills) return all
+    const allowed = new Set(agent.skills.map((n) => n.trim().toLowerCase()))
+    return all.filter((s) => allowed.has(s.name.toLowerCase()))
+  }
+
+  /** use_skill: loads a skill's instructions (the prompt only lists names and descriptions). */
+  private skillTools(agent: AgentDefinition): Tool[] {
+    return [
+      {
+        name: 'use_skill',
+        description:
+          'Load a skill: saved instructions for a kind of work, listed under "Skills" in your instructions. Call it when a request matches a skill\'s description, before starting. ' +
+          'Returns the instructions and the files in the skill\'s folder (read those with the file tools when the instructions say so). Without a name it lists the skills.',
+        parameters: { type: 'object', properties: { name: { type: 'string', description: 'The skill\'s name' } } },
+        defaults: { enabled: true, autoApprove: true },
+        run: (args) => {
+          const name = typeof args.name === 'string' ? args.name.trim() : ''
+          const all = this.skillsFor(agent)
+          if (!name) return all.length ? all.map((s) => `${s.name}: ${s.description}`).join('\n') : 'There are no skills.'
+          const skill = all.some((s) => s.name.toLowerCase() === name.toLowerCase()) ? this.deps.skills.load(name) : undefined
+          if (!skill) return `There is no skill called "${name}". Skills: ${all.map((s) => s.name).join(', ') || '(none)'}.`
+          return (
+            `# Skill: ${skill.name}\nFolder: ${skill.dir}\n` +
+            (skill.files.length ? `Files in the folder: ${skill.files.join(', ')}\n` : '') +
+            `\n${skill.body || '(the skill has no instructions)'}`
+          )
+        }
+      }
+    ]
   }
 
   /** The agents this agent may delegate to, as tools (for both the OpenAI and the Claude Code harness). */
@@ -445,7 +507,11 @@ export class ChatEngine {
 
   /** The agent's long-term notes plus this chat's own notes and knowledge graph, for the system prompt. */
   private memoryText(chat: Chat, agent: AgentDefinition): string {
-    return (agent.memory === false ? '' : formatMemory(this.deps.memory.read(agent.id), true)) + (agent.knowledge === false ? '' : formatKnowledge(chat.knowledge))
+    return (
+      (agent.memory === false ? '' : formatMemory(this.deps.memory.read(agent.id), true)) +
+      (agent.knowledge === false ? '' : formatKnowledge(chat.knowledge)) +
+      formatSkills(this.skillsFor(agent))
+    )
   }
 
   /** Runs a change to the chat's knowledge, saves it and tells the window. */
@@ -1069,7 +1135,7 @@ export class ChatEngine {
     // Claude Code runs its own tools, so snapshot the workspace up front (nothing to undo when it only plans).
     if (agent.permissionMode !== 'plan') await this.ensureCheckpoint(chat, workspace, true)
 
-    let prompt = lastUser.content
+    let prompt = lastUser.skillText ? `${lastUser.content}\n\n${lastUser.skillText}` : lastUser.content
     const images = (lastUser.images ?? []).flatMap((ref) => {
       const img = this.deps.images.load(ref.id)
       return img ? [{ mimeType: img.mimeType, data: img.data.toString('base64') }] : []
@@ -1150,7 +1216,11 @@ export class ChatEngine {
     // The app's own memory tools, so Claude Code writes to OctoCoder's memory (shown back each turn and in
     // the memory UI) instead of its own per-folder memory, which the app never reads. Bridged over the same
     // MCP server as delegation, so they appear to Claude Code as mcp__octo__remember / mcp__octo__forget.
-    const memTools = [...(agent.memory === false ? [] : this.memoryTools(agent)), ...(agent.knowledge === false ? [] : this.knowledgeTools(chat))]
+    const memTools = [
+      ...(agent.memory === false ? [] : this.memoryTools(agent)),
+      ...(agent.knowledge === false ? [] : this.knowledgeTools(chat)),
+      ...(this.skillsFor(agent).length ? this.skillTools(agent) : [])
+    ]
     const canon = (v: unknown): string =>
       JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))) : x))
     /** The card of a delegation call: made from Claude Code's tool_use event, which arrives before the call does. */
@@ -2161,7 +2231,8 @@ function buildApiMessages(
     if (m.role === 'compaction') {
       if (m.status === 'done') out.push({ role: 'user', content: compactionNote(m.content) })
     } else if (m.role === 'user') {
-      out.push({ role: 'user', content: m.images?.length ? withImages(m.content, m.images) : m.content })
+      const text = m.skillText ? `${m.content}\n\n${m.skillText}` : m.content
+      out.push({ role: 'user', content: m.images?.length ? withImages(text, m.images) : text })
     } else if (m.role === 'notice') {
       out.push({ role: 'user', content: `[OctoCoder notice] ${m.content}` })
     } else if (m.role === 'assistant') {

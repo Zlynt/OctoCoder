@@ -52,7 +52,16 @@ export interface UserMessage {
   content: string
   /** Images attached to the message. */
   images?: ImageRef[]
+  /** Skills the user picked for this message (shown under it). */
+  skills?: string[]
+  /** What the model gets after the text for those skills: their instructions, as they were when sent. */
+  skillText?: string
   createdAt: number
+}
+
+export interface SkillInfo {
+  name: string
+  description: string
 }
 
 export interface AssistantMessage {
@@ -306,6 +315,8 @@ export interface Settings {
   tools: Record<string, Partial<ToolPermission>>
   /** Folder of TypeScript tool files. */
   toolsDir: string
+  /** Agent skills: one folder with a SKILL.md for each. */
+  skillsDir: string
   /** Folder of MCP server config files (.json). */
   mcpConfigDir: string
   /** Folder where chat history is saved (one .json file per chat). */
@@ -446,6 +457,8 @@ export interface AgentDefinition {
   memory?: boolean
   /** Keep notes and a searchable knowledge graph for each chat (default true). */
   knowledge?: boolean
+  /** Names of the skills (Settings → Skills folder) the agent may use; unset: all of them, empty: none. */
+  skills?: string[]
   /** Allowed tool names ("*" wildcards allowed, e.g. "mcp__github__*"). Unset = every enabled tool. */
   tools?: string[]
   /** Per-tool approval for this agent, overriding Settings → Tools: ask before every call, or run without asking. */
@@ -687,7 +700,9 @@ export interface OctoApi {
   archiveChat(id: string, archived: boolean): Promise<ChatMeta | null>
   renameChat(id: string, title: string): Promise<ChatMeta | null>
   /** Sends a message, optionally with images (picked, dropped or pasted). Needs text or at least one image. */
-  send(chatId: string, text: string, images?: ImageUpload[]): Promise<void>
+  send(chatId: string, text: string, images?: ImageUpload[], skills?: string[]): Promise<void>
+  /** The skills an agent may use (all of them without an agent id), for pickers. */
+  listSkills(agentId?: string): Promise<SkillInfo[]>
   /** An image stored with a chat, as a "data:" URL; null if the file is gone. */
   getImage(id: string): Promise<string | null>
   stop(chatId: string): Promise<void>
@@ -764,5 +779,7 @@ export interface OctoApi {
   setBrowserDockWidth(width: number): Promise<void>
   /** Tells the app which chat is on screen, so a docked browser shows only with the chat it belongs to. */
   setActiveChat(id: string | null): Promise<void>
+  /** Opens a local HTML file (a path, relative to the chat's workspace, or a file: address) in the chat's browser. */
+  openHtml(chatId: string, target: string): Promise<void>
   onEvent(listener: (event: ChatEvent) => void): () => void
 }

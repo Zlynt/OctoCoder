@@ -19,6 +19,7 @@
 //     seconds: 120
 //     response: "The user did not answer in time. Use your best judgment."
 //   knowledge: true               # notes and a knowledge graph for each chat; false turns them off
+//   skills: [Deep Research]       # the skills (Settings → skills folder) this agent may use; omit for all, [] for none
 //   memory: true                  # keep notes between conversations (remember/forget tools); false turns it off
 //   tools: [read_file, run_command, "mcp__github__*"]   # omit for every enabled tool
 //   toolApproval:                 # per tool: ask (always ask before executing) | auto (execute without asking); overrides Settings
@@ -125,6 +126,7 @@ function parseAgent(id: string, text: string): AgentDefinition {
     questionTimeout: parseQuestionTimeout(front.questionTimeout),
     memory: front.memory === false ? false : undefined,
     knowledge: front.knowledge === false ? false : undefined,
+    skills: front.skills === false ? [] : front.skills === true ? undefined : stringList(front.skills, 'skills'),
     tools: stringList(front.tools, 'tools'),
     toolApproval: parseToolApproval(front.toolApproval),
     agents: stringList(front.agents, 'agents'),
@@ -146,6 +148,7 @@ function serializeAgent(agent: AgentDefinition): string {
   if (agent.questionTimeout) front.questionTimeout = agent.questionTimeout
   if (agent.memory === false) front.memory = false
   if (agent.knowledge === false) front.knowledge = false
+  if (agent.skills) front.skills = agent.skills
   if (agent.tools) front.tools = agent.tools
   if (agent.toolApproval && Object.keys(agent.toolApproval).length) front.toolApproval = agent.toolApproval
   if (agent.agents?.length) front.agents = agent.agents

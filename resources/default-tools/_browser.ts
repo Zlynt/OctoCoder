@@ -11,7 +11,8 @@
 import { app, BrowserWindow, Notification, WebContentsView, nativeTheme, session, type WebContents } from 'electron'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const PARTITION = 'persist:octocoder-browser'
 /** Longest wait for a page to load before reading it anyway. */
@@ -79,6 +80,8 @@ interface Host {
   onActiveChat?: () => void
   /** Set by the browser: closes the browser of a chat (the chat was deleted). */
   closeChat?: (id: string) => void
+  /** Set by the browser: opens a local HTML file (already checked by the app) in a chat's browser. */
+  openFile?: (chatId: string, chatTitle: string, file: string) => Promise<void>
 }
 const HOST_KEY = Symbol.for('octocoder.host')
 const host = (): Host => ((globalThis as Record<symbol, Host>)[HOST_KEY] ??= {})
@@ -983,6 +986,13 @@ function applyActive(): void {
 }
 host().onActiveChat = applyActive
 host().relayout = () => docks.forEach((d) => d.layout())
+host().openFile = (chatId, chatTitle, file) =>
+  inChat(chatId, chatTitle, () =>
+    exclusive(async () => {
+      activity(`Opening ${basename(file)}`)
+      await navigate(browser().page, pathToFileURL(file).href, new AbortController().signal)
+    })
+  )
 host().closeChat = (id) => {
   const st = states.get(id)
   st?.frame?.close()

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, BookOpen, Bot, Brain, Check, Download, FolderOpen, MessageSquarePlus, Plus, Star, Trash2, Upload } from 'lucide-react'
-import { agentHarness, defaultHarness, resolveServer, type AgentDefinition, type AgentsState, type Settings, type ToolApprovalMode, type ToolInfo } from '@shared/types'
+import { AlertTriangle, BookOpen, Bot, Brain, Check, Download, FolderOpen, Sparkles, MessageSquarePlus, Plus, Star, Trash2, Upload } from 'lucide-react'
+import { agentHarness, defaultHarness, resolveServer, type AgentDefinition, type AgentsState, type Settings, type SkillInfo, type ToolApprovalMode, type ToolInfo } from '@shared/types'
 import { BudgetFields } from '@/components/BudgetFields'
 import { ModelInput } from '@/components/ModelInput'
 import { Badge } from '@/components/ui/badge'
@@ -538,6 +538,7 @@ function AgentEditor({
           </div>
           <Switch checked={draft.knowledge !== false} onCheckedChange={(v) => set('knowledge', v ? undefined : false)} />
         </div>
+        <SkillsPicker value={draft.skills} onChange={(v) => set('skills', v)} />
       </div>
 
       <Field label={t('System prompt')}>
@@ -610,6 +611,64 @@ function AgentEditor({
 }
 
 /** The agent's long-term notes (see memory.ts): editable here, and edited by the agent with remember/forget. */
+/** Which skills (from the skills folder in Settings) an agent may use: all of them, or the ticked ones. */
+function SkillsPicker({ value, onChange }: { value: string[] | undefined; onChange: (v: string[] | undefined) => void }) {
+  const { t } = useI18n()
+  const [skills, setSkills] = useState<SkillInfo[]>([])
+  useEffect(() => {
+    window.octo.listSkills().then(setSkills, () => setSkills([]))
+  }, [])
+  const all = value === undefined
+  const chosen = new Set((value ?? []).map((n) => n.toLowerCase()))
+  const toggle = (name: string, on: boolean) => {
+    const next = new Set(chosen)
+    if (on) next.add(name.toLowerCase())
+    else next.delete(name.toLowerCase())
+    // Keep the skills' own spelling, and any ticked name that is not in the folder (yet).
+    onChange([
+      ...skills.filter((s) => next.has(s.name.toLowerCase())).map((s) => s.name),
+      ...(value ?? []).filter((n) => !skills.some((s) => s.name.toLowerCase() === n.toLowerCase()) && next.has(n.toLowerCase()))
+    ])
+  }
+  return (
+    <div className="space-y-3 rounded-lg border p-3 sm:col-span-2">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <Label className="flex items-center gap-1.5">
+            <Sparkles className="size-3.5" /> {t('Skills')}
+          </Label>
+          <p className="text-xs text-muted-foreground">
+            {t('Saved instructions from the skills folder (Settings). The agent sees each allowed skill\'s name and description and loads the full instructions when a request matches.')}
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+          {all ? t('All skills') : t('Only the ones ticked')}
+          <Switch checked={all} onCheckedChange={(v) => onChange(v ? undefined : skills.map((s) => s.name))} />
+        </div>
+      </div>
+      {!all && (
+        <div className="space-y-1">
+          {skills.length === 0 && <p className="text-xs text-muted-foreground">{t('There are no skills in the skills folder yet.')}</p>}
+          {skills.map((s) => (
+            <label key={s.name} className="flex cursor-pointer items-start gap-2 rounded-md px-1 py-1 hover:bg-accent/40">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={chosen.has(s.name.toLowerCase())}
+                onChange={(e) => toggle(s.name, e.target.checked)}
+              />
+              <span className="min-w-0">
+                <span className="block text-sm font-medium">{s.name}</span>
+                <span className="line-clamp-2 block text-xs text-muted-foreground">{s.description}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function MemoryEditor({
   agentId,
   isNew,

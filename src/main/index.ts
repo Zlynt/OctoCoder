@@ -6,11 +6,12 @@ import { ChatEngine } from './engine'
 import { CheckpointManager } from './checkpoints'
 import { ImageStore } from './images'
 import { MemoryStore } from './memory'
+import { SkillStore } from './skills'
 import { DEFAULT_BUDGET } from './loopGuard'
 import { ChatStore, SettingsStore } from './store'
 import { listModels } from './llm'
 import { claudeCodeStatus } from './claudeCode'
-import type { Tool } from './tools'
+import { expandHome, type Tool } from './tools'
 import { McpManager } from './mcp'
 import { McpConfigStore } from './mcpConfig'
 import { McpAuthStore } from './mcpAuth'
@@ -67,6 +68,7 @@ const DEFAULT_SETTINGS: Settings = {
   showReasoning: true,
   tools: {},
   toolsDir: path.join(octoDir, 'tools'),
+  skillsDir: path.join(octoDir, 'skills'),
   mcpConfigDir: path.join(octoDir, 'mcp'),
   chatsDir: path.join(octoDir, 'chats'),
   agentsDir: path.join(octoDir, 'agents'),
@@ -101,6 +103,7 @@ let toolLoader: ToolLoader
 let agentStore: AgentStore
 let automations: AutomationManager
 let memory: MemoryStore
+let skills: SkillStore
 let checkpoints: CheckpointManager
 let images: ImageStore
 let updater: Updater
@@ -298,8 +301,19 @@ function registerIpc(): void {
     return engine.meta(chat)
   })
 
-  ipcMain.handle('chat:send', (_e, id: string, text: string, uploads?: ImageUpload[]) =>
-    engine.send(id, String(text ?? ''), Array.isArray(uploads) ? uploads : undefined)
+  ipcMain.handle('chat:send', (_e, id: string, text: string, uploads?: ImageUpload[], skillNames?: string[]) =>
+    engine.send(
+      id,
+      String(text ?? ''),
+      Array.isArray(uploads) ? uploads : undefined,
+      Array.isArray(skillNames) ? skillNames.filter((n) => typeof n === 'string') : undefined
+    )
+  )
+  ipcMain.handle('skills:list', (_e, agentId?: string) =>
+    (agentId ? engine.skillsFor(agentStore.get(agentId) ?? engine.agentFor({ agentId })) : skills.list()).map((s) => ({
+      name: s.name,
+      description: s.description
+    }))
   )
   ipcMain.handle('images:get', (_e, id: string) => images.dataUrl(String(id)))
   ipcMain.handle('chat:stop', (_e, id: string) => engine.stop(id))
@@ -324,6 +338,7 @@ function registerIpc(): void {
     if (patch.toolsDir && resolveDir(patch.toolsDir) !== resolveDir(before.toolsDir)) await toolLoader.setDir(next.toolsDir)
     if (patch.mcpConfigDir && resolveDir(patch.mcpConfigDir) !== resolveDir(before.mcpConfigDir))
       mcpConfig.setDir(next.mcpConfigDir)
+    if (patch.skillsDir && resolveDir(patch.skillsDir) !== resolveDir(before.skillsDir)) skills.ensure()
     if (patch.agentsDir && resolveDir(patch.agentsDir) !== resolveDir(before.agentsDir)) agentStore.setDir(next.agentsDir)
     if (patch.automationsDir && resolveDir(patch.automationsDir) !== resolveDir(before.automationsDir))
       automations.setDir(next.automationsDir)
@@ -543,6 +558,8 @@ app.whenReady().then(() => {
   })
 
   memory = new MemoryStore(() => settings.get().memoryDir)
+  skills = new SkillStore(() => settings.get().skillsDir, path.join(app.getAppPath(), 'resources', 'default-skills'))
+  skills.ensure()
   // What the browser tool (a tool file, so it cannot import this module) needs from the app; see Host in _browser.ts.
   shared.mainWindow = () => mainWindow
   shared.placement = () => ({ mode: settings.get().browserPlacement, width: settings.get().browserDockWidth })
@@ -555,6 +572,21 @@ app.whenReady().then(() => {
     const chat = id ? store.get(id) : undefined
     shared.activeChat = chat ? rootChat(chat).id : undefined
     ;(shared.onActiveChat as (() => void) | undefined)?.()
+  })
+  // An HTML file from a chat (a file the agent wrote, or a path in a message) opened in that chat's browser.
+  ipcMain.handle('browser:open-file', async (_e, chatId: string, target: string) => {
+    const chat = store.get(chatId)
+    if (!chat || typeof target !== 'string') throw new Error('Open the file from a chat')
+    const root = rootChat(chat)
+    const agent = agentStore.get(root.agentId ?? '')
+    const workspace = expandHome(agent?.workspaceDir || settings.get().workspaceDir)
+    const clean = target.trim().replace(/^file:\/\//i, '').replace(/[?#].*$/, '')
+    const file = path.resolve(workspace, expandHome(decodeURI(clean)))
+    if (!/\.(html?|xhtml)$/i.test(file)) throw new Error('Only .html and .htm files can be opened')
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) throw new Error(`There is no file at ${file}`)
+    const open = shared.openFile as ((id: string, title: string, f: string) => Promise<void>) | undefined
+    if (!open) throw new Error('The browser is not available')
+    await open(root.id, root.title, file)
   })
   ipcMain.handle('browser:dock-get', () => ({ open: browserDocked }))
   ipcMain.handle('browser:dock-width', (_e, width: number) => {
@@ -569,6 +601,7 @@ app.whenReady().then(() => {
   engine = new ChatEngine({
     store,
     memory,
+    skills,
     toolbox: {
       get dir() {
         return toolLoader.state().dir

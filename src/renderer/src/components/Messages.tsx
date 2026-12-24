@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react'
-import { AlertCircle, Brain, Check, ChevronRight, Copy, FoldVertical, History, Hourglass, Info, Pencil, RotateCcw, Undo2, Wrench } from 'lucide-react'
+import { AlertCircle, Brain, Check, ChevronRight, Copy, FoldVertical, History, Hourglass, Info, Pencil, RotateCcw, Sparkles, Undo2, Wrench } from 'lucide-react'
 import type {
   AgentDefinition,
   ApprovalDecision,
@@ -93,6 +93,15 @@ const UserBubble = memo(function UserBubble({ message, checkpoints, canRewind, o
   return (
     <div className="group flex flex-col items-end gap-1">
       {!!message.images?.length && <ImageGallery images={message.images} className="max-w-[85%] justify-end" />}
+      {!!message.skills?.length && (
+        <div className="flex max-w-[85%] flex-wrap justify-end gap-1">
+          {message.skills.map((name) => (
+            <span key={name} className="flex items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+              <Sparkles className="size-3" /> {name}
+            </span>
+          ))}
+        </div>
+      )}
       {editing ? (
         <div className="flex w-full max-w-[85%] flex-col gap-2">
           <textarea
@@ -457,7 +466,7 @@ const AssistantReply = memo(function AssistantReply({
   return (
     <div className="group space-y-2">
       {showReasoning && message.reasoning.trim() && <Reasoning text={message.reasoning} streaming={thinking} />}
-      {hasContent && <Markdown text={message.content} />}
+      {hasContent && <Markdown text={message.content} streaming={streaming} />}
       {thinking && !message.reasoning && <OctoSwim progress={progress} wait={wait} />}
       {pendingCalls.map((c, i) => (
         <div key={c.id || i} className="flex items-center gap-2 text-xs text-muted-foreground">
