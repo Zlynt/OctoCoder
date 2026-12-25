@@ -39,6 +39,15 @@ export interface ImageUpload {
   data: string
 }
 
+/** A PDF attached to a message: kept as a file the agent reads with read_pdf. */
+export interface DocumentRef {
+  name: string
+  path: string
+}
+
+/** The type of a PDF in an upload (PDFs travel in the same list as images). */
+export const PDF_MIME = 'application/pdf'
+
 /** Image types the app accepts (the ones models and Claude Code can read). */
 export const IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
 /** Most images in one message. */
@@ -52,6 +61,8 @@ export interface UserMessage {
   content: string
   /** Images attached to the message. */
   images?: ImageRef[]
+  /** PDF files attached to the message. */
+  documents?: DocumentRef[]
   /** Skills the user picked for this message (shown under it). */
   skills?: string[]
   /** What the model gets after the text for those skills: their instructions, as they were when sent. */

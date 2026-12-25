@@ -5,6 +5,7 @@ import os from 'node:os'
 import { ChatEngine } from './engine'
 import { CheckpointManager } from './checkpoints'
 import { ImageStore } from './images'
+import { DocumentStore } from './documents'
 import { MemoryStore } from './memory'
 import { SkillStore } from './skills'
 import { DEFAULT_BUDGET } from './loopGuard'
@@ -106,6 +107,7 @@ let memory: MemoryStore
 let skills: SkillStore
 let checkpoints: CheckpointManager
 let images: ImageStore
+let documents: DocumentStore
 let updater: Updater
 let appMenu: AppMenu | undefined
 
@@ -280,6 +282,7 @@ function registerIpc(): void {
       if (chat) {
         engine.forgetChat(chat)
         images.removeFromChat(chat)
+        documents.removeFromChat(chat)
       }
       for (const c of store.all()) if (c.parentId === chatId) forget(c.id)
     }
@@ -597,6 +600,7 @@ app.whenReady().then(() => {
   checkpoints = new CheckpointManager(path.join(octoDir, 'checkpoints'))
   // Pictures from chats live in an "images" folder inside the chat history folder.
   images = new ImageStore(() => path.join(store.directory, 'images'))
+  documents = new DocumentStore(() => path.join(store.directory, 'documents'))
 
   engine = new ChatEngine({
     store,
@@ -614,6 +618,7 @@ app.whenReady().then(() => {
     },
     checkpoints,
     images,
+    documents,
     getAgents: () => agentStore.all(),
     getSettings: () => settings.get(),
     setSettings: (patch) => settings.set(patch),

@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react'
-import { AlertCircle, Brain, Check, ChevronRight, Copy, FoldVertical, History, Hourglass, Info, Pencil, RotateCcw, Sparkles, Undo2, Wrench } from 'lucide-react'
+import { AlertCircle, Brain, Check, ChevronRight, Copy, FileText, FoldVertical, History, Hourglass, Info, Pencil, RotateCcw, Sparkles, Undo2, Wrench } from 'lucide-react'
 import type {
   AgentDefinition,
   ApprovalDecision,
@@ -93,6 +93,15 @@ const UserBubble = memo(function UserBubble({ message, checkpoints, canRewind, o
   return (
     <div className="group flex flex-col items-end gap-1">
       {!!message.images?.length && <ImageGallery images={message.images} className="max-w-[85%] justify-end" />}
+      {!!message.documents?.length && (
+        <div className="flex max-w-[85%] flex-wrap justify-end gap-1">
+          {message.documents.map((d) => (
+            <span key={d.path} className="flex items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+              <FileText className="size-3" /> {d.name}
+            </span>
+          ))}
+        </div>
+      )}
       {!!message.skills?.length && (
         <div className="flex max-w-[85%] flex-wrap justify-end gap-1">
           {message.skills.map((name) => (

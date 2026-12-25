@@ -1,7 +1,7 @@
 // Images in the renderer: loading stored ones, and turning picked/dropped/pasted files into uploads.
 
 import { useEffect, useState } from 'react'
-import { IMAGE_MIME_TYPES, MAX_IMAGE_BYTES, type ImageUpload } from '@shared/types'
+import { IMAGE_MIME_TYPES, MAX_IMAGE_BYTES, PDF_MIME, type ImageUpload } from '@shared/types'
 import { N_, t } from '@/lib/i18n'
 
 const cache = new Map<string, Promise<string | null>>()
@@ -41,12 +41,17 @@ export function imageTypeOf(file: File): string | undefined {
   return EXTENSIONS[file.name.split('.').pop()?.toLowerCase() ?? '']
 }
 
+/** A PDF file (the agent reads it with read_pdf). */
+export function isPdf(file: { name: string; type: string }): boolean {
+  return file.type === PDF_MIME || file.name.toLowerCase().endsWith('.pdf')
+}
+
 /** Translate with t() when showing it. */
-export const UNSUPPORTED_IMAGE = N_('Only PNG, JPEG, GIF and WebP images can be attached.')
+export const UNSUPPORTED_IMAGE = N_('Only images (PNG, JPEG, GIF, WebP) and PDF files can be attached.')
 
 /** Reads a file as an upload. Throws a message fit for the user. */
 export async function fileToUpload(file: File): Promise<ImageUpload> {
-  const mimeType = imageTypeOf(file)
+  const mimeType = isPdf(file) ? PDF_MIME : imageTypeOf(file)
   if (!mimeType) throw new Error(t(UNSUPPORTED_IMAGE))
   if (file.size > MAX_IMAGE_BYTES) throw new Error(t('{name} is too large (the limit is {mb} MB).', { name: file.name || t('The image'), mb: MAX_IMAGE_BYTES / 1048576 }))
   const url = await new Promise<string>((resolve, reject) => {

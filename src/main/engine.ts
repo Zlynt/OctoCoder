@@ -46,7 +46,8 @@ import type {
   UserQuestion
 } from '@shared/types'
 
-import { DEFAULT_QUESTION_TIMEOUT, MAX_IMAGES_PER_MESSAGE, THINKING_EFFORTS, agentHarness, resolveServer, type AgentHarness, type ModelServer } from '@shared/types'
+import { DEFAULT_QUESTION_TIMEOUT, MAX_IMAGES_PER_MESSAGE, PDF_MIME, THINKING_EFFORTS, agentHarness, resolveServer, type AgentHarness, type DocumentRef, type ModelServer, type UserMessage } from '@shared/types'
+import { DocumentStore, documentsNote } from './documents'
 
 type Decision = ApprovalDecision | 'cancel'
 
@@ -112,6 +113,7 @@ interface EngineDeps {
   toolbox: ToolContext['toolbox']
   checkpoints: CheckpointManager
   images: ImageStore
+  documents: DocumentStore
 }
 
 /** Agent tools are named agent__<id>; ids already only use [a-zA-Z0-9_-]. */
@@ -257,8 +259,16 @@ export class ChatEngine {
   send(chatId: string, text: string, uploads?: ImageUpload[], skillNames?: string[]): void {
     const chat = this.requireIdle(chatId)
     if (!text.trim() && !uploads?.length) throw new Error('Write a message or attach an image')
-    if ((uploads?.length ?? 0) > MAX_IMAGES_PER_MESSAGE) throw new Error(`At most ${MAX_IMAGES_PER_MESSAGE} images per message`)
-    const images = this.deps.images.saveUploads(uploads)
+    if ((uploads?.length ?? 0) > MAX_IMAGES_PER_MESSAGE) throw new Error(`At most ${MAX_IMAGES_PER_MESSAGE} attachments per message`)
+    const pdfs = (uploads ?? []).filter((u) => u?.mimeType === PDF_MIME)
+    const images = this.deps.images.saveUploads((uploads ?? []).filter((u) => u?.mimeType !== PDF_MIME))
+    let documents: DocumentRef[] = []
+    try {
+      documents = this.deps.documents.saveUploads(pdfs)
+    } catch (err) {
+      this.deps.images.remove(images)
+      throw err
+    }
     this.unarchive(chat)
     // Skills the user picked for this message: their instructions go to the model with it.
     const allowed = this.skillsFor(this.agentFor(chat))
@@ -281,6 +291,7 @@ export class ChatEngine {
       role: 'user',
       content: text,
       ...(images.length ? { images } : {}),
+      ...(documents.length ? { documents } : {}),
       ...(picked.length ? { skills: picked.map((s) => s.name), skillText } : {}),
       createdAt: Date.now()
     })
@@ -1135,7 +1146,7 @@ export class ChatEngine {
     // Claude Code runs its own tools, so snapshot the workspace up front (nothing to undo when it only plans).
     if (agent.permissionMode !== 'plan') await this.ensureCheckpoint(chat, workspace, true)
 
-    let prompt = lastUser.skillText ? `${lastUser.content}\n\n${lastUser.skillText}` : lastUser.content
+    let prompt = userText(lastUser)
     const images = (lastUser.images ?? []).flatMap((ref) => {
       const img = this.deps.images.load(ref.id)
       return img ? [{ mimeType: img.mimeType, data: img.data.toString('base64') }] : []
@@ -2231,7 +2242,7 @@ function buildApiMessages(
     if (m.role === 'compaction') {
       if (m.status === 'done') out.push({ role: 'user', content: compactionNote(m.content) })
     } else if (m.role === 'user') {
-      const text = m.skillText ? `${m.content}\n\n${m.skillText}` : m.content
+      const text = userText(m)
       out.push({ role: 'user', content: m.images?.length ? withImages(text, m.images) : text })
     } else if (m.role === 'notice') {
       out.push({ role: 'user', content: `[OctoCoder notice] ${m.content}` })
@@ -2300,4 +2311,9 @@ function transcript(messages: Message[]): string {
     })
     .filter(Boolean)
     .join('\n\n')
+}
+
+/** What the model reads for a user message: the text, then attached PDFs, then the skills the user picked. */
+function userText(m: UserMessage): string {
+  return [m.content, documentsNote(m.documents), m.skillText].filter(Boolean).join('\n\n')
 }

@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUp, Brain, ChevronUp, FoldVertical, ImagePlus, Sparkles, Square, X } from 'lucide-react'
+import { ArrowUp, Brain, ChevronUp, FileText, FoldVertical, ImagePlus, Sparkles, Square, X } from 'lucide-react'
 import { formatPercent, formatTokens, type SliceKey, type TokenStats } from '@shared/tokens'
 import { Donut, DonutCenter, Legend } from '@/components/TokenPie'
-import { IMAGE_MIME_TYPES, MAX_IMAGES_PER_MESSAGE, THINKING_EFFORTS, type ImageUpload, type SkillInfo, type ThinkingEffort } from '@shared/types'
+import { IMAGE_MIME_TYPES, MAX_IMAGES_PER_MESSAGE, PDF_MIME, THINKING_EFFORTS, type ImageUpload, type SkillInfo, type ThinkingEffort } from '@shared/types'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { Thumb } from '@/components/ImageView'
-import { fileToUpload, imageTypeOf, UNSUPPORTED_IMAGE, uploadUrl } from '@/lib/images'
+import { fileToUpload, imageTypeOf, isPdf, UNSUPPORTED_IMAGE, uploadUrl } from '@/lib/images'
 import { EFFORT_NAMES, useI18n } from '@/lib/i18n'
 
 interface Props {
@@ -42,7 +42,7 @@ interface Attachment {
   preview: string
 }
 
-const ACCEPT = IMAGE_MIME_TYPES.join(',')
+const ACCEPT = [...IMAGE_MIME_TYPES, PDF_MIME].join(',')
 
 export function Composer({
   chatId,
@@ -130,7 +130,7 @@ export function Composer({
   /** Reads image files (picked, dropped or pasted) and adds them to the message. */
   const addFiles = async (files: File[]) => {
     if (!files.length) return
-    const images = files.filter((f) => imageTypeOf(f))
+    const images = files.filter((f) => imageTypeOf(f) || isPdf(f))
     const errors: string[] = []
     if (images.length < files.length) errors.push(t(UNSUPPORTED_IMAGE))
     const room = MAX_IMAGES_PER_MESSAGE - live.current.attachments.length
@@ -221,7 +221,7 @@ export function Composer({
         <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/70 backdrop-blur-[1px]">
           <div className="flex items-center gap-3 rounded-2xl border-2 border-dashed border-primary/60 bg-card px-8 py-6 text-sm font-medium shadow-lg">
             <ImagePlus className="size-5" />
-            {t('Drop images to attach them to your message')}
+            {t('Drop images or PDFs to attach them to your message')}
           </div>
         </div>
       )}
@@ -288,7 +288,14 @@ export function Composer({
           <div className="flex flex-wrap gap-2 px-3 pt-3">
             {attachments.map((a) => (
               <div key={a.key} className="group/thumb relative">
-                <Thumb src={a.preview} name={a.upload.name} className="size-16" />
+                {a.upload.mimeType === PDF_MIME ? (
+                  <div className="flex h-16 w-32 flex-col justify-between rounded-lg border bg-muted/40 p-2" title={a.upload.name}>
+                    <FileText className="size-5 text-muted-foreground" />
+                    <span className="truncate text-xs">{a.upload.name || 'PDF'}</span>
+                  </div>
+                ) : (
+                  <Thumb src={a.preview} name={a.upload.name} className="size-16" />
+                )}
                 <button
                   type="button"
                   className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full border bg-background text-muted-foreground opacity-0 shadow-sm transition group-hover/thumb:opacity-100 hover:text-foreground focus-visible:opacity-100"
@@ -306,7 +313,7 @@ export function Composer({
             size="icon"
             variant="ghost"
             className="size-9 shrink-0 rounded-xl text-muted-foreground"
-            title={t('Attach images (or drop or paste them)')}
+            title={t('Attach images or PDFs (or drop or paste them)')}
             disabled={attachments.length >= MAX_IMAGES_PER_MESSAGE}
             onClick={() => picker.current?.click()}
           >
@@ -345,7 +352,7 @@ export function Composer({
             className="max-h-60 min-h-10 min-w-32 flex-1 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
             onChange={(e) => update(e.target.value)}
             onPaste={(e) => {
-              const files = [...e.clipboardData.files].filter((f) => imageTypeOf(f))
+              const files = [...e.clipboardData.files].filter((f) => imageTypeOf(f) || isPdf(f))
               if (!files.length) return
               // A copied picture has no text; a copied web page may have both, so keep its text.
               if (!e.clipboardData.getData('text/plain')) e.preventDefault()
