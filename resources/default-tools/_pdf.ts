@@ -241,7 +241,8 @@ function showString(raw: string, hex: boolean, font: { cmap?: CMap } | undefined
   return codes.map((c) => map?.get(c) ?? (c >= 32 || c === 9 ? String.fromCharCode(c) : '')).join('')
 }
 
-function pageText(objs: Map<number, Obj>, id: number): string {
+/** The text of a page, and the largest font size on each of its lines. */
+function pageText(objs: Map<number, Obj>, id: number): { text: string; sizes: number[] } {
   const page = objs.get(id)!
   // Fonts of this page (and of parents, which may carry /Resources).
   const fonts = new Map<string, { cmap?: CMap }>()
@@ -277,8 +278,20 @@ function pageText(objs: Map<number, Obj>, id: number): string {
   const tok = /\((?:\\[\s\S]|[^\\()]|\((?:\\[\s\S]|[^\\()])*\))*\)|<[0-9a-fA-F\s]*>|\[|\]|\/[^\s/<>[\]()]+|[-+]?\d*\.?\d+|[A-Za-z'"*]+/g
   const stack: string[] = []
   let arr: string[] | null = null
+  const sizes: number[] = []
+  let line = 0
+  let fontSize = 0
+  let scale = 1
   const newline = (): void => {
-    if (out && !out.endsWith('\n')) out += '\n'
+    if (out && !out.endsWith('\n')) {
+      out += '\n'
+      line++
+    }
+  }
+  const show = (s: string): void => {
+    if (s.trim()) sizes[line] = Math.max(sizes[line] ?? 0, fontSize * scale)
+    line += s.split('\n').length - 1
+    out += s
   }
   for (const m of ops.matchAll(tok)) {
     const t = m[0]
@@ -303,6 +316,7 @@ function pageText(objs: Map<number, Obj>, id: number): string {
       case 'Tf': {
         const name = stack[stack.length - 2]
         font = name ? fonts.get(name.slice(1)) : undefined
+        fontSize = Math.abs(Number(stack[stack.length - 1])) || 0
         break
       }
       case 'Tj':
@@ -310,14 +324,14 @@ function pageText(objs: Map<number, Obj>, id: number): string {
       case '"': {
         if (t !== 'Tj') newline()
         const s = stack[stack.length - 1]
-        if (s) out += showString(s.slice(1, -1), s[0] === '<', font)
+        if (s) show(showString(s.slice(1, -1), s[0] === '<', font))
         break
       }
       case 'TJ': {
         const a = stack[stack.length - 1]
         if (a?.startsWith('[')) {
           for (const item of a.slice(1).split('\u0000')) {
-            if (item[0] === '(' || item[0] === '<') out += showString(item.slice(1, -1), item[0] === '<', font)
+            if (item[0] === '(' || item[0] === '<') show(showString(item.slice(1, -1), item[0] === '<', font))
             else if (item && Number(item) < -200) out += ' '
           }
         }
@@ -335,8 +349,12 @@ function pageText(objs: Map<number, Obj>, id: number): string {
         if (lastY === null || Math.abs(y - lastY) > 1) newline()
         else if (out && !/\s$/.test(out)) out += ' '
         lastY = y
+        scale = Math.abs(Number(stack[stack.length - 3])) || 1 // the matrix's vertical scale
         break
       }
+      case 'BT':
+        scale = 1
+        break
       case 'T*':
       case 'ET':
         newline()
@@ -344,15 +362,53 @@ function pageText(objs: Map<number, Obj>, id: number): string {
     }
     stack.length = 0
   }
-  return out.replace(/[ \t]+\n/g, '\n').trim()
+  return { text: out.replace(/[ \t]+\n/g, '\n'), sizes }
 }
 
-/** The text of each page of a PDF file. Throws if the file is encrypted or not a PDF. */
-export function extractPdfPages(buf: Buffer): string[] {
+/** Throws if the file is encrypted or not a PDF. */
+function readPages(buf: Buffer): Array<{ text: string; sizes: number[] }> {
   if (!latin1(buf.subarray(0, 1024)).includes('%PDF-')) throw new Error('This is not a valid PDF file')
   const objs = parseObjects(buf)
   if ([...objs.values()].some((o) => /\/Encrypt\b/.test(o.dict) && /\/Type\s*\/XRef/.test(o.dict)) || /\/Encrypt\s+\d+\s+\d+\s+R/.test(latin1(buf.subarray(Math.max(0, buf.length - 2048))))) {
     throw new Error('The PDF is encrypted, so its text cannot be read')
   }
   return pageList(objs).map((id) => pageText(objs, id))
+}
+
+/** The text of each page of a PDF file. Throws if the file is encrypted or not a PDF. */
+export function extractPdfPages(buf: Buffer): string[] {
+  return readPages(buf).map((p) => p.text.trim())
+}
+
+/**
+ * A PDF as Markdown: lines in a larger font than the body become headings, bullets become list items and
+ * each page starts with a comment. Tables and columns are not rebuilt. Empty when there is no text.
+ */
+export function pdfToMarkdown(buf: Buffer): string {
+  const pages = readPages(buf)
+  // The body size is the one most of the text is written in.
+  const chars = new Map<number, number>()
+  for (const { text, sizes } of pages) {
+    text.split('\n').forEach((l, i) => {
+      const size = Math.round(sizes[i] ?? 0)
+      if (size) chars.set(size, (chars.get(size) ?? 0) + l.trim().length)
+    })
+  }
+  if (![...chars.values()].some(Boolean)) return ''
+  const body = [...chars].sort((a, b) => b[1] - a[1])[0][0]
+  const headings = [...chars.keys()].filter((s) => s >= body * 1.15).sort((a, b) => b - a)
+
+  return pages
+    .map(({ text, sizes }, n) => {
+      const lines = text.split('\n').map((raw, i) => {
+        const l = raw.trim()
+        const level = headings.indexOf(Math.round(sizes[i] ?? 0))
+        if (l && level !== -1 && l.length <= 120) return `\n${'#'.repeat(Math.min(level + 1, 4))} ${l}\n`
+        return l.replace(/^[•◦▪▸‣●○■\x95]\s*/, '- ')
+      })
+      return `<!-- Page ${n + 1} of ${pages.length} -->\n${lines.join('\n')}`
+    })
+    .join('\n\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
 }

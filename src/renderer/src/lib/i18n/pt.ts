@@ -56,7 +56,7 @@ export const pt: Dictionary = {
   "Claude Code default": "Predefinição do Claude Code",
   "Claude Code path (for agents using the Claude Code harness; empty = “claude” from PATH)": "Caminho do Claude Code (para agentes que usam o harness Claude Code; vazio = «claude» do PATH)",
   "Claude Code permissions": "Permissões do Claude Code",
-  "Claude Code runs the turns with its own tools in the workspace folder. OctoCoder tools, MCP servers and delegation are not available. Tools that need permission ask you in the chat; the mode below changes what needs asking.": "O Claude Code executa os turnos com as suas próprias ferramentas na pasta de trabalho. As ferramentas do OctoCoder, os servidores MCP e a delegação não estão disponíveis. As ferramentas que precisam de permissão perguntam-lhe na conversa; o modo abaixo altera o que é preciso perguntar.",
+  "Claude Code runs the turns in the workspace folder, with its own tools plus OctoCoder's tools and MCP servers. Tools that need permission ask you in the chat; the mode below changes what needs asking for Claude Code's own tools.": "O Claude Code executa os turnos na pasta de trabalho, com as suas próprias ferramentas e também as ferramentas e os servidores MCP do OctoCoder. As ferramentas que precisam de permissão perguntam-lhe na conversa; o modo abaixo altera o que é preciso perguntar nas ferramentas do próprio Claude Code.",
   "Click to enlarge": "Clique para ampliar",
   "Close": "Fechar",
   "Compiling thoughts at 8 arms per second.": "A compilar pensamentos a 8 braços por segundo.",
@@ -524,5 +524,6 @@ export const pt: Dictionary = {
   "Resume": "Retomar",
   "Add to queue": "Adicionar à fila",
   "Wait for the current task to finish before compacting.": "Aguarde que a tarefa atual termine antes de compactar.",
-  "Queue a message…  (Enter to add it, sent when the current task is done)": "Ponha uma mensagem em fila…  (Enter para adicionar, enviada quando a tarefa atual terminar)"
+  "Queue a message…  (Enter to add it, sent when the current task is done)": "Ponha uma mensagem em fila…  (Enter para adicionar, enviada quando a tarefa atual terminar)",
+  "Scroll to bottom": "Ir para o fim"
 }

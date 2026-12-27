@@ -1,7 +1,7 @@
 // A tiny local MCP server (JSON-RPC over HTTP) that exposes the tool `approve`. Claude Code's
 // `--permission-prompt-tool` calls it whenever a tool needs permission, and we answer with the
-// user's decision from the chat UI. It can also serve more tools for one run: the agents this
-// agent may delegate to (see ChatEngine.loopClaudeCode). Each Claude Code run registers under a
+// user's decision from the chat UI. It can also serve more tools for one run: OctoCoder's tools, MCP
+// servers and the agents this agent may delegate to (see ChatEngine.loopClaudeCode). Each Claude Code run registers under a
 // random token, so requests are routed to the right chat and nothing else on the machine can
 // answer for it.
 
@@ -21,8 +21,14 @@ export type PermissionHandler = (req: PermissionRequest) => Promise<PermissionDe
 /** Extra tools served to one Claude Code run (they appear to it as mcp__octo__<name>). */
 export interface ExtraTools {
   tools: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }>
-  /** Runs a tool call and returns its text result. Throw to report an error to the model. */
-  call(name: string, args: Record<string, unknown>): Promise<string>
+  /** Runs a tool call and returns its result. Throw to report an error to the model. */
+  call(name: string, args: Record<string, unknown>): Promise<string | ExtraToolResult>
+}
+
+export interface ExtraToolResult {
+  text: string
+  /** Pictures for the model (base64), e.g. a browser screenshot. */
+  images: Array<{ mimeType: string; data: string }>
 }
 
 interface Registration {
@@ -86,7 +92,9 @@ async function rpc({ handler, extra }: Registration, msg: any): Promise<unknown 
       if (name !== TOOL_DEF.name) {
         if (!extra?.tools.some((t) => t.name === name)) return reply({ content: [{ type: 'text', text: `Unknown tool: ${name}` }], isError: true })
         try {
-          return reply({ content: [{ type: 'text', text: await extra.call(name, args) }] })
+          const result = await extra.call(name, args)
+          const { text, images } = typeof result === 'string' ? { text: result, images: [] } : result
+          return reply({ content: [{ type: 'text', text }, ...images.map((i) => ({ type: 'image', ...i }))] })
         } catch (err) {
           return reply({ content: [{ type: 'text', text: (err as Error).message || String(err) }], isError: true })
         }

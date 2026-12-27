@@ -56,7 +56,7 @@ export const fr: Dictionary = {
   "Claude Code default": "Valeur par défaut de Claude Code",
   "Claude Code path (for agents using the Claude Code harness; empty = “claude” from PATH)": "Chemin de Claude Code (pour les agents utilisant le harness Claude Code ; vide = « claude » du PATH)",
   "Claude Code permissions": "Autorisations de Claude Code",
-  "Claude Code runs the turns with its own tools in the workspace folder. OctoCoder tools, MCP servers and delegation are not available. Tools that need permission ask you in the chat; the mode below changes what needs asking.": "Claude Code exécute les tours avec ses propres outils dans le dossier de travail. Les outils d'OctoCoder, les serveurs MCP et la délégation ne sont pas disponibles. Les outils qui demandent une autorisation vous interrogent dans la conversation ; le mode ci-dessous change ce qui doit être demandé.",
+  "Claude Code runs the turns in the workspace folder, with its own tools plus OctoCoder's tools and MCP servers. Tools that need permission ask you in the chat; the mode below changes what needs asking for Claude Code's own tools.": "Claude Code exécute les tours dans le dossier de travail, avec ses propres outils ainsi que les outils et serveurs MCP d'OctoCoder. Les outils qui demandent une autorisation vous interrogent dans la conversation ; le mode ci-dessous change ce qui doit être demandé pour les outils propres à Claude Code.",
   "Click to enlarge": "Cliquer pour agrandir",
   "Close": "Fermer",
   "Compiling thoughts at 8 arms per second.": "Compilation des pensées à 8 bras par seconde.",
@@ -524,5 +524,6 @@ export const fr: Dictionary = {
   "Resume": "Reprendre",
   "Add to queue": "Ajouter à la file",
   "Wait for the current task to finish before compacting.": "Attendez la fin de la tâche en cours avant de compacter.",
-  "Queue a message…  (Enter to add it, sent when the current task is done)": "Mettre un message en file…  (Entrée pour l’ajouter, envoyé à la fin de la tâche en cours)"
+  "Queue a message…  (Enter to add it, sent when the current task is done)": "Mettre un message en file…  (Entrée pour l’ajouter, envoyé à la fin de la tâche en cours)",
+  "Scroll to bottom": "Aller à la fin"
 }

@@ -502,11 +502,16 @@ export class ChatEngine {
     this.questions.get(`${chatId}:${messageId}`)?.(answer)
   }
 
-  /** Tools an agent may use: allowed folder/MCP tools plus the agents it can delegate to. */
-  toolsForAgent(agent: AgentDefinition, chain: string[], chat?: Chat): Tool[] {
+  /** The folder and MCP tools that are enabled and that this agent is allowed to use. */
+  private appTools(agent: AgentDefinition): Tool[] {
     const settings = this.deps.getSettings()
     const allowed = (t: Tool) => !agent.tools || agent.tools.some((p) => matchesPattern(t.name, p))
-    const tools = this.deps.getTools().filter((t) => toolPermission(settings, t).enabled && allowed(t))
+    return this.deps.getTools().filter((t) => toolPermission(settings, t).enabled && allowed(t))
+  }
+
+  /** Tools an agent may use: allowed folder/MCP tools plus the agents it can delegate to. */
+  toolsForAgent(agent: AgentDefinition, chain: string[], chat?: Chat): Tool[] {
+    const tools = this.appTools(agent)
     if (agent.memory !== false && agentHarness(agent, this.deps.getSettings()) === 'openai') {
       for (const t of this.memoryTools(agent)) if (!tools.some((x) => x.name === t.name)) tools.push(t)
     }
@@ -1296,14 +1301,23 @@ export class ChatEngine {
       ...(agent.knowledge === false ? [] : this.knowledgeTools(chat)),
       ...(this.skillsFor(agent).length ? this.skillTools(agent) : [])
     ]
+    // OctoCoder's own tools and MCP servers, served over the same MCP server (mcp__octo__<name>). They run
+    // here, as for other agents: same tool settings, approval, diffs, undo and pictures.
+    const appTools = this.appTools(agent).filter(
+      (t) => (agent.permissionMode !== 'plan' || isReadOnly(t)) && !memTools.some((m) => m.name === t.name)
+    )
+    const bridged = new Map(appTools.map((t, i) => [bridgedName(t.name, i), t]))
+    const guard = new RunGuard(resolveBudget(settings.budget, agent.budget))
+    /** Cards of calls run here: Claude Code's copy of their result is ignored. */
+    const ran = new Set<string>()
     const canon = (v: unknown): string =>
       JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))) : x))
-    /** The card of a delegation call: made from Claude Code's tool_use event, which arrives before the call does. */
-    const delegationCard = async (name: string, args: Record<string, unknown>): Promise<ToolMessage> => {
+    /** The card of a call we run: made from Claude Code's tool_use event, which arrives before the call does. */
+    const callCard = async (name: string, args: Record<string, unknown>): Promise<ToolMessage> => {
       const wanted = canon(args)
       for (let i = 0; i < 100; i++) {
         for (const tm of toolMsgs.values()) {
-          if (tm.name === name && !tm.childChatId && canon(parseToolArgs(tm.args, true).args ?? {}) === wanted) return tm
+          if (tm.name === name && !ran.has(tm.id) && !tm.childChatId && canon(parseToolArgs(tm.args, true).args ?? {}) === wanted) return tm
         }
         await delay(50, signal)
         if (signal.aborted) break
@@ -1311,9 +1325,9 @@ export class ChatEngine {
       return addCard(`call_${uid()}`, `${OCTO_MCP_PREFIX}${name}`, args)
     }
     const extra: ExtraTools | undefined =
-      delegates.length || memTools.length
+      delegates.length || memTools.length || bridged.size
         ? {
-            tools: [...memTools, ...delegates].map((t) => ({
+            tools: [...memTools, ...delegates, ...[...bridged].map(([name, t]) => ({ ...t, name }))].map((t) => ({
               name: t.name,
               description: t.description,
               inputSchema: t.parameters
@@ -1321,11 +1335,26 @@ export class ChatEngine {
             call: async (name, args) => {
               const mem = memTools.find((t) => t.name === name)
               if (mem) return String(await mem.run(args, {} as ToolContext))
+              const app = bridged.get(name)
+              if (app) {
+                const card = await callCard(name, args)
+                ran.add(card.id)
+                card.name = app.name
+                card.args = JSON.stringify(args)
+                await this.runTool(chat, card, [app], signal, guard, false, agent.permissionMode === 'bypassPermissions')
+                if (card.status !== 'done') throw new Error(card.content)
+                const images = (card.images ?? []).flatMap((ref) => {
+                  const img = this.deps.images.load(ref.id)
+                  return img ? [{ mimeType: img.mimeType, data: img.data.toString('base64') }] : []
+                })
+                return { text: card.content, images }
+              }
               const tool = delegates.find((t) => t.name === name)
               if (!tool?.agentId) throw new Error(`There is no agent tool named ${name}`)
               const problem = validateArgs(tool.parameters, args)
               if (problem) throw new Error(problem)
-              const card = await delegationCard(name, args)
+              const card = await callCard(name, args)
+              ran.add(card.id)
               return this.delegate(chat, card, tool.agentId, args, signal)
             }
           }
@@ -1347,6 +1376,13 @@ export class ChatEngine {
 
       // The app's own memory tools run without asking, as they do for local agents.
       if (memTools.some((t) => `${OCTO_MCP_PREFIX}${t.name}` === req.toolName)) {
+        card.status = 'running'
+        this.changed(chat, card)
+        return { allow: true }
+      }
+
+      // OctoCoder asks for these itself when they run, with its own rules (see runTool).
+      if (req.toolName.startsWith(OCTO_MCP_PREFIX) && bridged.has(shown(req.toolName))) {
         card.status = 'running'
         this.changed(chat, card)
         return { allow: true }
@@ -1419,6 +1455,7 @@ export class ChatEngine {
         images,
         systemPrompt: (
           renderSystemPrompt(agent, settings, this.memoryText(chat, agent)).trim() +
+          appToolsNote([...bridged.keys()]) +
           delegationNote(delegates, this.deps.getAgents())
         ).trim(),
         model: this.modelFor(chat, agent),
@@ -1426,7 +1463,7 @@ export class ChatEngine {
         permissionMcpConfig: permission.mcpConfig,
         // Claude Code's own sub-agents would bypass the chats, limits and rules above: use ours instead.
         disallowedTools: delegates.length ? CLAUDE_BUILTIN_SUBAGENTS : undefined,
-        toolTimeoutMs: delegates.length ? DELEGATION_TIMEOUT_MS : undefined,
+        toolTimeoutMs: delegates.length || bridged.size ? DELEGATION_TIMEOUT_MS : undefined,
         effort: chat.effort ?? agent.effort,
         sessionId: chat.claudeSessionId,
         signal
@@ -1465,7 +1502,7 @@ export class ChatEngine {
         } else if (ev.type === 'user' && Array.isArray(ev.message?.content)) {
           for (const b of ev.message.content as ClaudeBlock[]) {
             const tm = b.type === 'tool_result' && b.tool_use_id ? toolMsgs.get(b.tool_use_id) : undefined
-            if (!tm || tm.status === 'denied' || tm.status === 'cancelled') continue
+            if (!tm || ran.has(tm.id) || tm.status === 'denied' || tm.status === 'cancelled') continue
             tm.status = b.is_error ? 'error' : 'done'
             // Claude Code returns pictures it read (a PNG file, a screenshot from an MCP tool) as image blocks.
             const pics = blockImages(b.content)
@@ -1517,7 +1554,9 @@ export class ChatEngine {
     tools: Tool[],
     signal: AbortSignal,
     guard: RunGuard,
-    truncated: boolean
+    truncated: boolean,
+    /** Never ask for approval. */
+    unattended = false
   ): Promise<CallOutcome> {
     const settings = this.deps.getSettings()
     const agent = this.agentFor(chat)
@@ -1579,7 +1618,7 @@ export class ChatEngine {
     const override = agent.toolApproval?.[tool.name]
     const autoApprove = override ? override === 'auto' : toolPermission(settings, tool).autoApprove
     // "Allow in this chat" wins over asking, also over an agent's own "ask" for the tool.
-    if (!autoApprove && !this.chatAllowed.get(chat.id)?.has(tool.name)) {
+    if (!autoApprove && !unattended && !this.chatAllowed.get(chat.id)?.has(tool.name)) {
       const decision = await this.awaitApproval(chat, msg, signal)
       if (decision === 'cancel' || signal.aborted) return finish('cancelled', 'Cancelled by the user.')
       if (decision === 'deny') return finish('denied', 'The user declined to run this tool call.')
@@ -2368,6 +2407,21 @@ function countImages(messages: unknown): number {
 function estimateRequestTokens(body: Record<string, unknown>): number {
   const json = JSON.stringify(body.messages, (_k, v) => (typeof v === 'string' && v.startsWith('data:image/') ? '' : v))
   return estimateTokens(json + JSON.stringify(body.tools ?? '')) + estimateTokens('x'.repeat(IMAGE_CHARS)) * countImages(body.messages)
+}
+
+/** The name a tool is served to Claude Code under: the API limits "mcp__octo__<name>" to 64 characters. */
+function bridgedName(name: string, index: number): string {
+  const max = 64 - OCTO_MCP_PREFIX.length
+  return name.length <= max ? name : `${name.slice(0, max - 4)}_${index}`
+}
+
+/** Claude Code loads MCP tools on demand: name OctoCoder's, so the model knows they are there. */
+function appToolsNote(names: string[]): string {
+  if (!names.length) return ''
+  return (
+    '\n\nOctoCoder also gives you these tools, from the app and its MCP servers. Use them for what your built-in tools cannot do, such as driving a browser:\n' +
+    names.map((n) => `${OCTO_MCP_PREFIX}${n}`).join(', ')
+  )
 }
 
 /**

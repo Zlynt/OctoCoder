@@ -3,11 +3,13 @@
 // web apps, sites that need a login (sign in yourself in the window; cookies are kept) and forms.
 
 import { existsSync, statSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { extname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { nativeImage, type NativeImage, type WebContents } from 'electron'
 import type { ToolContext, ToolDefinition } from './octocoder'
 import { clampInt, truncate } from './_util'
+import { extractPdfPages } from './_pdf'
 import {
   activity,
   browser,
@@ -44,6 +46,9 @@ import {
   showPointer,
   sleep,
   takeDownloadNote,
+  takePdf,
+  saveShownPdf,
+  type PdfDownload,
   inChat,
   withTimeout
 } from './_browser'
@@ -74,7 +79,8 @@ async function readPageText(
   opts: { maxChars?: unknown; offset?: unknown; find?: unknown }
 ): Promise<string> {
   const { page } = browser()
-  const text = await inPage(page, signal, pageSnapshot)
+  const isPdf = (await inPage(page, signal, () => document.contentType)) === 'application/pdf'
+  const text = isPdf ? await shownPdfText(page.getURL(), signal) : await inPage(page, signal, pageSnapshot)
   // Every link on the page becomes an address browser_open may go to.
   rememberUrls(await inPage(page, signal, () => Array.from(document.links, (a) => a.href).slice(0, 5000)))
   const limit = clampInt(opts.maxChars, DEFAULT_CHARS, 500, 50000)
@@ -111,8 +117,42 @@ async function readPageText(
   return `${header}\n\n${before}${slice}${after}`
 }
 
+/** The text of a saved PDF, page by page. */
+async function pdfBody(file: string): Promise<string> {
+  try {
+    const pages = extractPdfPages(await readFile(file))
+    if (!pages.some((t) => t.trim())) return `It has ${pages.length} pages but no text could be extracted (it may be scanned images).`
+    return pages.map((t, i) => `--- Page ${i + 1} of ${pages.length} ---\n${t || '(no text on this page)'}`).join('\n\n')
+  } catch (err) {
+    return `Its text could not be read: ${(err as Error).message}`
+  }
+}
+
+/** A PDF the page offered as a download. The window still shows the page from before. */
+async function readDownloadedPdf(pdf: PdfDownload, signal: AbortSignal, maxChars: unknown): Promise<string> {
+  const complete = await withTimeout(pdf.done, 120_000, signal, 'Downloading the PDF')
+  if (!complete) return `The PDF at ${pdf.url} could not be downloaded (it failed, or is over 100 MB).`
+  const header = `PDF "${pdf.name}" from ${pdf.url}\nSaved to: ${pdf.file}\nIt was downloaded, so the window still shows the page from before.`
+  const text = await pdfBody(pdf.file)
+  const limit = clampInt(maxChars, DEFAULT_CHARS, 500, 50000)
+  const rest = text.length > limit ? `\n\n[… cut off: read the rest with read_pdf on ${pdf.file}]` : ''
+  return `${header}\n\n${text.slice(0, limit)}${rest}`
+}
+
+/** Header and text, as pageSnapshot gives them, for a PDF open in the browser's viewer. */
+async function shownPdfText(url: string, signal: AbortSignal): Promise<string> {
+  try {
+    const file = await saveShownPdf(url, signal)
+    return `URL: ${url}\nThis is a PDF, saved to: ${file}\n\n${await pdfBody(file)}`
+  } catch (err) {
+    return `URL: ${url}\nThis is a PDF, but it could not be downloaded: ${(err as Error).message}`
+  }
+}
+
 /** Status line, then the page as it is now. */
 async function afterAction(signal: AbortSignal, status: string, maxChars: unknown): Promise<string> {
+  const pdf = takePdf()
+  if (pdf) return `${status}\n\n${await readDownloadedPdf(pdf, signal, maxChars ?? 6000)}`
   const page = await readPage(signal, { maxChars: maxChars ?? 6000 })
   return `${status}${takeDownloadNote()}\n\n${page}`
 }
@@ -175,7 +215,10 @@ const open: ToolDefinition = {
         if (problem) return problem
       }
       activity(search ? `Searching for “${search.slice(0, 50)}”` : local ? 'Opening the file' : `Opening ${target}`)
+      takePdf() // one left over from the person's own clicks is not the answer to this call
       await navigate(browser().page, target, signal)
+      const pdf = takePdf()
+      if (pdf) return readDownloadedPdf(pdf, signal, max_chars)
       activity('Reading the page')
       return (await readPage(signal, { maxChars: max_chars })) + takeDownloadNote()
     })

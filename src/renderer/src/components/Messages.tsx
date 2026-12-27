@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react'
-import { AlertCircle, Brain, Check, ChevronRight, Copy, FileText, FoldVertical, History, Hourglass, Info, Pencil, RotateCcw, Sparkles, Undo2, Wrench } from 'lucide-react'
+import { AlertCircle, ArrowDown, Brain, Check, ChevronRight, Copy, FileText, FoldVertical, History, Hourglass, Info, Pencil, RotateCcw, Sparkles, Undo2, Wrench } from 'lucide-react'
 import type {
   AgentDefinition,
   ApprovalDecision,
@@ -537,26 +537,38 @@ export function MessageList({
   onAnswer,
   onOpenChat
 }: ListProps) {
+  const { t } = useI18n()
   const scrollRef = useRef<HTMLDivElement>(null)
   const stickToBottom = useRef(true)
+
+  const [awayFromBottom, setAwayFromBottom] = useState(false)
+  const checkPosition = () => {
+    const el = scrollRef.current
+    if (!el) return
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+    stickToBottom.current = atBottom
+    setAwayFromBottom(!atBottom)
+  }
+  const scrollToBottom = () => {
+    const el = scrollRef.current
+    if (!el) return
+    stickToBottom.current = true
+    // No animation while a reply streams: the bottom would move away under it.
+    el.scrollTo({ top: el.scrollHeight, behavior: running ? 'auto' : 'smooth' })
+  }
 
   // Follow new output only while the user is already at the bottom.
   useEffect(() => {
     const el = scrollRef.current
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight
+    checkPosition() // a shorter chat may have no scroll event to hide the button
   }, [messages])
 
   const lastAssistant = messages.findLastIndex((m) => m.role === 'assistant')
 
   return (
-    <div
-      ref={scrollRef}
-      className="flex-1 overflow-y-auto"
-      onScroll={(e) => {
-        const el = e.currentTarget
-        stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-      }}
-    >
+    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div ref={scrollRef} className="flex-1 overflow-y-auto" onScroll={checkPosition}>
       <div className="mx-auto flex max-w-3xl flex-col gap-5 px-6 py-6">
         {messages.map((m, i) => {
           if (m.role === 'user')
@@ -587,6 +599,18 @@ export function MessageList({
           )
         })}
       </div>
+    </div>
+      {awayFromBottom && (
+        <button
+          type="button"
+          onClick={scrollToBottom}
+          title={t('Scroll to bottom')}
+          aria-label={t('Scroll to bottom')}
+          className="absolute bottom-3 left-1/2 flex size-9 -translate-x-1/2 items-center justify-center rounded-full border bg-card text-muted-foreground shadow-md hover:bg-accent hover:text-foreground"
+        >
+          <ArrowDown className="size-4" />
+        </button>
+      )}
     </div>
   )
 }

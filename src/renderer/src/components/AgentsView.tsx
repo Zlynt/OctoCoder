@@ -358,7 +358,7 @@ function AgentEditor({
         )}
         {claude && (
           <p className="text-xs text-muted-foreground sm:col-span-2">
-            {t('Claude Code runs the turns with its own tools in the workspace folder. OctoCoder tools, MCP servers and delegation are not available. Tools that need permission ask you in the chat; the mode below changes what needs asking.')}
+            {t("Claude Code runs the turns in the workspace folder, with its own tools plus OctoCoder's tools and MCP servers. Tools that need permission ask you in the chat; the mode below changes what needs asking for Claude Code's own tools.")}
           </p>
         )}
         <Field label={t('Model')}>

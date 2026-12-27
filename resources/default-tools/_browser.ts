@@ -10,9 +10,10 @@
 
 import { app, BrowserWindow, Notification, WebContentsView, nativeTheme, session, type WebContents } from 'electron'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const PARTITION = 'persist:octocoder-browser'
 /** Longest wait for a page to load before reading it anyway. */
@@ -127,8 +128,12 @@ interface BrowserState {
   pointer?: { x: number; y: number }
   /** Calls run one at a time. */
   queue: Promise<unknown>
-  /** Downloads are cancelled; the last one is reported to the model. */
+  /** Downloads other than PDFs are cancelled; the last one is reported to the model. */
   lastDownload?: string
+  /** A PDF the page gave: saved to a file, so the agent can read it. */
+  pdf?: PdfDownload
+  /** The saved copy of the PDF on screen. */
+  shownPdf?: { url: string; file: string }
   /** Addresses the agent has seen as links or visited: browser_open only opens deep addresses from here. */
   seen?: Set<string>
   /**
@@ -206,7 +211,10 @@ function setUpSession(): void {
   ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
   ses.on('will-download', (_e, item, wc) => {
     // Reported to the chat whose page it came from.
-    for (const st of states.values()) if (st.page === wc) st.lastDownload = `${item.getFilename()} (${item.getURL()})`
+    const st = [...states.values()].find((s) => s.page === wc)
+    const name = basename(item.getFilename()) || 'document.pdf'
+    if (st && (item.getMimeType() === 'application/pdf' || /\.pdf$/i.test(name))) return savePdf(st, item, name)
+    if (st) st.lastDownload = `${item.getFilename()} (${item.getURL()})`
     item.cancel()
   })
   done[SESSION_KEY] = true
@@ -1263,6 +1271,48 @@ export async function showPointer(page: WebContents, signal: AbortSignal, cmd: P
   }
 }
 
+const MAX_PDF_BYTES = 100 * 1024 * 1024
+
+export interface PdfDownload {
+  name: string
+  url: string
+  file: string
+  /** Settles when the download ends: whether the whole file is there. */
+  done: Promise<boolean>
+}
+
+/** The browser has no PDF viewer, so a PDF arrives as a download: keep it (must set the path at once). */
+function savePdf(st: BrowserState, item: Electron.DownloadItem, name: string): void {
+  const file = join(mkdtempSync(join(tmpdir(), 'octocoder-pdf-')), /\.pdf$/i.test(name) ? name : `${name}.pdf`)
+  item.setSavePath(file)
+  item.on('updated', () => {
+    if (item.getReceivedBytes() > MAX_PDF_BYTES) item.cancel()
+  })
+  const done = new Promise<boolean>((resolve) => item.once('done', (_e, result) => resolve(result === 'completed')))
+  st.pdf = { name, url: item.getURL(), file, done }
+}
+
+/** Saves a PDF the browser is showing: its viewer gives no text, so fetch it again, with the page's cookies. */
+export async function saveShownPdf(url: string, signal: AbortSignal): Promise<string> {
+  if (url.startsWith('file:')) return fileURLToPath(url)
+  if (state.shownPdf?.url === url && existsSync(state.shownPdf.file)) return state.shownPdf.file
+  const res = await browserSession().fetch(url, { credentials: 'include', signal })
+  if (!res.ok) throw new Error(`the server answered ${res.status}`)
+  const bytes = Buffer.from(await res.arrayBuffer())
+  if (bytes.length > MAX_PDF_BYTES) throw new Error('it is over 100 MB')
+  const file = join(mkdtempSync(join(tmpdir(), 'octocoder-pdf-')), 'document.pdf')
+  writeFileSync(file, bytes)
+  state.shownPdf = { url, file }
+  return file
+}
+
+/** The PDF the last action led to, if any. */
+export function takePdf(): PdfDownload | undefined {
+  const { pdf } = state
+  state.pdf = undefined
+  return pdf
+}
+
 export function takeDownloadNote(): string {
   const note = state.lastDownload
   state.lastDownload = undefined
@@ -1335,6 +1385,10 @@ export async function navigate(page: WebContents, url: string, signal: AbortSign
   } catch (err) {
     const message = (err as Error).message ?? String(err)
     if (signal.aborted) throw err
+    // The address was a file to download, not a page (the caller reports it). The download can start
+    // just after the load fails.
+    if (/ERR_FAILED|ERR_ABORTED/.test(message)) await sleep(500, signal)
+    if (state.pdf) return
     // ERR_ABORTED: the load was replaced by a redirect or another navigation, which is fine.
     if (/ERR_ABORTED|took longer than/.test(message)) return
     throw new Error(`Could not open ${url}: ${message.replace(/^.*?(ERR_[A-Z_]+).*$/s, '$1')}`)

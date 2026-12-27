@@ -56,7 +56,7 @@ export const de: Dictionary = {
   "Claude Code default": "Claude-Code-Standard",
   "Claude Code path (for agents using the Claude Code harness; empty = “claude” from PATH)": "Pfad zu Claude Code (für Agenten mit dem Claude-Code-Harness; leer = „claude“ aus dem PATH)",
   "Claude Code permissions": "Claude-Code-Berechtigungen",
-  "Claude Code runs the turns with its own tools in the workspace folder. OctoCoder tools, MCP servers and delegation are not available. Tools that need permission ask you in the chat; the mode below changes what needs asking.": "Claude Code führt die Züge mit seinen eigenen Werkzeugen im Arbeitsordner aus. OctoCoder-Werkzeuge, MCP-Server und Delegation stehen nicht zur Verfügung. Werkzeuge, die eine Berechtigung brauchen, fragen im Chat nach; der Modus unten bestimmt, wonach gefragt wird.",
+  "Claude Code runs the turns in the workspace folder, with its own tools plus OctoCoder's tools and MCP servers. Tools that need permission ask you in the chat; the mode below changes what needs asking for Claude Code's own tools.": "Claude Code führt die Züge im Arbeitsordner aus, mit seinen eigenen Werkzeugen sowie den Werkzeugen und MCP-Servern von OctoCoder. Werkzeuge, die eine Berechtigung brauchen, fragen im Chat nach; der Modus unten bestimmt, wonach bei den eigenen Werkzeugen von Claude Code gefragt wird.",
   "Click to enlarge": "Zum Vergrößern klicken",
   "Close": "Schließen",
   "Compiling thoughts at 8 arms per second.": "Kompiliere Gedanken mit 8 Armen pro Sekunde.",
@@ -524,5 +524,6 @@ export const de: Dictionary = {
   "Resume": "Fortsetzen",
   "Add to queue": "Zur Warteschlange hinzufügen",
   "Wait for the current task to finish before compacting.": "Warte, bis die aktuelle Aufgabe fertig ist, bevor du komprimierst.",
-  "Queue a message…  (Enter to add it, sent when the current task is done)": "Nachricht einreihen…  (Enter zum Hinzufügen, wird nach der aktuellen Aufgabe gesendet)"
+  "Queue a message…  (Enter to add it, sent when the current task is done)": "Nachricht einreihen…  (Enter zum Hinzufügen, wird nach der aktuellen Aufgabe gesendet)",
+  "Scroll to bottom": "Zum Ende scrollen"
 }

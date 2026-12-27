@@ -56,7 +56,7 @@ export const uk: Dictionary = {
   "Claude Code default": "Типово для Claude Code",
   "Claude Code path (for agents using the Claude Code harness; empty = “claude” from PATH)": "Шлях до Claude Code (для агентів із harness Claude Code; порожньо = «claude» з PATH)",
   "Claude Code permissions": "Дозволи Claude Code",
-  "Claude Code runs the turns with its own tools in the workspace folder. OctoCoder tools, MCP servers and delegation are not available. Tools that need permission ask you in the chat; the mode below changes what needs asking.": "Claude Code виконує ходи власними інструментами в робочій папці. Інструменти OctoCoder, MCP-сервери та делегування недоступні. Інструменти, яким потрібен дозвіл, запитують вас у чаті; режим нижче змінює, про що саме питати.",
+  "Claude Code runs the turns in the workspace folder, with its own tools plus OctoCoder's tools and MCP servers. Tools that need permission ask you in the chat; the mode below changes what needs asking for Claude Code's own tools.": "Claude Code виконує ходи в робочій папці власними інструментами, а також інструментами та MCP-серверами OctoCoder. Інструменти, яким потрібен дозвіл, запитують вас у чаті; режим нижче змінює, про що питати для власних інструментів Claude Code.",
   "Click to enlarge": "Натисніть, щоб збільшити",
   "Close": "Закрити",
   "Compiling thoughts at 8 arms per second.": "Компілюю думки зі швидкістю 8 щупалець на секунду.",
@@ -524,5 +524,6 @@ export const uk: Dictionary = {
   "Resume": "Продовжити",
   "Add to queue": "Додати в чергу",
   "Wait for the current task to finish before compacting.": "Дочекайтеся завершення поточного завдання, перш ніж стискати.",
-  "Queue a message…  (Enter to add it, sent when the current task is done)": "Додайте повідомлення в чергу…  (Enter, щоб додати; буде надіслано після поточного завдання)"
+  "Queue a message…  (Enter to add it, sent when the current task is done)": "Додайте повідомлення в чергу…  (Enter, щоб додати; буде надіслано після поточного завдання)",
+  "Scroll to bottom": "Прокрутити донизу"
 }

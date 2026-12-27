@@ -304,9 +304,11 @@ Servers → Claude Code if `claude` isn't on your PATH.
   delegates, Claude Code's own built-in sub-agent tool (`Task`/`Agent`) is switched off, so sub-agents are always
   these chats. Not offered while `permissionMode` is `plan`. Without `agents:`, Claude Code's own sub-agents stay
   available (shown as plain tool cards).
-- OctoCoder's own tools and MCP servers are not available to these agents (Claude Code has its own), and there is no
-  approval prompt: set `permissionMode` (`default`, `acceptEdits` (default), `plan` or `bypassPermissions`)
-  to control what Claude Code may do unattended.
+- **OctoCoder's tools and MCP servers** are served to Claude Code too (`mcp__octo__<name>`), next to its own,
+  so it can use the browser, for example. The agent's `tools` list, the tool settings and `toolApproval` apply as
+  for any other agent. In `plan` mode only read-only tools are offered; `bypassPermissions` never asks.
+- For Claude Code's own tools, set `permissionMode` (`default`, `acceptEdits` (default), `plan` or
+  `bypassPermissions`) to control what it may do unattended.
 - `model` is passed to Claude Code (empty = its default); `temperature` and the budget are ignored.
   The agent's prompt is appended to Claude Code's system prompt. Chat titles use the first message.
 
