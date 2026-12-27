@@ -482,6 +482,9 @@ export default function App() {
                 onEffortChange={(e) => active && void store.setEffort(active.id, e)}
                 placeholder={t('Message {name}…  (Enter to send, Shift+Enter for a new line)', { name: agent?.name ?? 'OctoCoder' })}
                 onSend={(t, images, skills) => void send(t, images, skills)}
+                queued={store.queued}
+                onUnqueue={(id) => store.activeId && void window.octo.unqueue(store.activeId, id)}
+                onResumeQueue={() => store.activeId && void window.octo.resumeQueue(store.activeId)}
                 onCompact={compactable ? (instructions) => void compact(instructions) : undefined}
                 onStop={() => store.activeId && void window.octo.stop(store.activeId)}
               />

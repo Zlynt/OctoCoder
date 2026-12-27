@@ -125,8 +125,17 @@ function matchesPattern(name: string, pattern: string): boolean {
   return re.test(name)
 }
 
+interface QueuedSend {
+  id: string
+  text: string
+  uploads?: ImageUpload[]
+  skillNames?: string[]
+}
+
 export class ChatEngine {
   private runs = new Map<string, AbortController>()
+  /** Messages written while a chat was working, per chat id, next first. Kept in memory only. */
+  private queues = new Map<string, QueuedSend[]>()
   private approvals = new Map<string, (decision: Decision) => void>()
   /** Questions waiting for an answer; null means skipped or cancelled. */
   private questions = new Map<string, (answer: QuestionAnswer | null) => void>()
@@ -217,7 +226,13 @@ export class ChatEngine {
       server,
       archived,
       running: this.isRunning(id),
-      awaitingApproval: this.awaitingApproval(id)
+      awaitingApproval: this.awaitingApproval(id),
+      queued: this.queues.get(id)?.map((q) => ({
+        id: q.id,
+        text: q.text,
+        attachments: q.uploads?.length ?? 0,
+        skills: q.skillNames?.length ? q.skillNames : undefined
+      }))
     }
   }
 
@@ -256,10 +271,45 @@ export class ChatEngine {
     if (chat.archived) this.archive(chat.id, false)
   }
 
+  /** Sends a message and starts the reply. While the chat is working, the message waits in its queue. */
   send(chatId: string, text: string, uploads?: ImageUpload[], skillNames?: string[]): void {
-    const chat = this.requireIdle(chatId)
+    const chat = this.deps.store.get(chatId)
+    if (!chat) throw new Error('Chat not found')
     if (!text.trim() && !uploads?.length) throw new Error('Write a message or attach an image')
     if ((uploads?.length ?? 0) > MAX_IMAGES_PER_MESSAGE) throw new Error(`At most ${MAX_IMAGES_PER_MESSAGE} attachments per message`)
+    if (this.isRunning(chatId)) {
+      this.setQueue(chat, [...(this.queues.get(chatId) ?? []), { id: uid(), text, uploads, skillNames }])
+      return
+    }
+    this.deliver(chat, text, uploads, skillNames)
+  }
+
+  unqueue(chatId: string, queuedId: string): void {
+    const chat = this.deps.store.get(chatId)
+    if (chat) this.setQueue(chat, (this.queues.get(chatId) ?? []).filter((q) => q.id !== queuedId))
+  }
+
+  /** Sends the next queued message, if the chat is idle. */
+  resumeQueue(chatId: string): void {
+    const chat = this.deps.store.get(chatId)
+    const [next, ...rest] = this.queues.get(chatId) ?? []
+    if (!chat || !next || this.isRunning(chatId)) return
+    this.setQueue(chat, rest)
+    try {
+      this.deliver(chat, next.text, next.uploads, next.skillNames)
+    } catch (err) {
+      this.setQueue(chat, [next, ...rest])
+      this.emit({ chatId, type: 'run-end', error: (err as Error).message })
+    }
+  }
+
+  private setQueue(chat: Chat, queue: QueuedSend[]): void {
+    if (queue.length) this.queues.set(chat.id, queue)
+    else this.queues.delete(chat.id)
+    this.emit({ chatId: chat.id, type: 'chat-updated', meta: this.meta(chat) })
+  }
+
+  private deliver(chat: Chat, text: string, uploads?: ImageUpload[], skillNames?: string[]): void {
     const pdfs = (uploads ?? []).filter((u) => u?.mimeType === PDF_MIME)
     const images = this.deps.images.saveUploads((uploads ?? []).filter((u) => u?.mimeType !== PDF_MIME))
     let documents: DocumentRef[] = []
@@ -323,8 +373,10 @@ export class ChatEngine {
     this.chains.set(chat.id, [this.agentFor(chat).id])
     this.emit({ chatId: chat.id, type: 'run-start' })
     this.emit({ chatId: chat.id, type: 'chat-updated', meta: this.meta(chat) })
+    let done = false
     try {
       await this.summarize(chat, controller.signal, { instructions })
+      done = !controller.signal.aborted
     } finally {
       this.runs.delete(chat.id)
       this.chains.delete(chat.id)
@@ -332,6 +384,7 @@ export class ChatEngine {
       this.deps.store.saveNow(chat)
       this.emit({ chatId: chat.id, type: 'run-end' })
       this.emit({ chatId: chat.id, type: 'chat-updated', meta: this.meta(chat) })
+      if (done) this.resumeQueue(chat.id)
     }
   }
 
@@ -781,6 +834,8 @@ export class ChatEngine {
 
     if (!controller.signal.aborted) this.deps.onRunEnd?.(chat, error)
     if (chat.title === DEFAULT_TITLE && !controller.signal.aborted) void this.generateTitle(chat)
+    // Stop and errors leave the queue paused, for the user to resume or clear.
+    if (!controller.signal.aborted && !error) this.resumeQueue(chat.id)
     return controller.signal.aborted ? 'Stopped by the user' : error
   }
 
@@ -1647,6 +1702,7 @@ export class ChatEngine {
   /** Forgets a chat's checkpoints and read-file state (the chat was deleted). */
   forgetChat(chat: Chat): void {
     this.seenFiles.delete(chat.id)
+    this.queues.delete(chat.id)
     void this.deps.checkpoints.drop(chat.id, chat.checkpoints ?? [], true)
   }
 

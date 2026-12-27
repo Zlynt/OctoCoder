@@ -518,5 +518,11 @@ export const fr: Dictionary = {
   "Runs agents through the Claude Code CLI, with its own tools and your Claude sign-in. Pick it per agent (“Runs on”), per chat next to the model, or make it the default.": "Exécute les agents avec la CLI Claude Code, avec ses propres outils et votre connexion Claude. Choisissez-le par agent (« S’exécute sur »), par conversation à côté du modèle, ou faites-en le défaut.",
   "Path to claude (empty = “claude” from PATH)": "Chemin vers claude (vide = « claude » du PATH)",
   "Claude Code {version} is ready.": "Claude Code {version} est prêt.",
-  "Claude Code is ready.": "Claude Code est prêt."
+  "Claude Code is ready.": "Claude Code est prêt.",
+  "{n} messages queued, sent one by one when the current task is done": {"one": "{n} message en attente, envoyé à la fin de la tâche en cours", "other": "{n} messages en attente, envoyés un par un à la fin de la tâche en cours"},
+  "Queue paused: {n} messages waiting": {"one": "File en pause : {n} message en attente", "other": "File en pause : {n} messages en attente"},
+  "Resume": "Reprendre",
+  "Add to queue": "Ajouter à la file",
+  "Wait for the current task to finish before compacting.": "Attendez la fin de la tâche en cours avant de compacter.",
+  "Queue a message…  (Enter to add it, sent when the current task is done)": "Mettre un message en file…  (Entrée pour l’ajouter, envoyé à la fin de la tâche en cours)"
 }

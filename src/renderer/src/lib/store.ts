@@ -240,6 +240,7 @@ export function useChatStore() {
   return {
     ...state,
     running: !!activeMeta?.running,
+    queued: activeMeta?.queued,
     activeError: state.activeId ? state.errors[state.activeId] : undefined,
     select,
     newChat,

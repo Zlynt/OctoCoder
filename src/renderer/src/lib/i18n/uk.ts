@@ -518,5 +518,11 @@ export const uk: Dictionary = {
   "Runs agents through the Claude Code CLI, with its own tools and your Claude sign-in. Pick it per agent (“Runs on”), per chat next to the model, or make it the default.": "Запускає агентів через CLI Claude Code з його власними інструментами та вашим входом у Claude. Виберіть його для агента («Працює на»), для чату поруч із моделлю або зробіть типовим.",
   "Path to claude (empty = “claude” from PATH)": "Шлях до claude (порожньо = «claude» з PATH)",
   "Claude Code {version} is ready.": "Claude Code {version} готовий.",
-  "Claude Code is ready.": "Claude Code готовий."
+  "Claude Code is ready.": "Claude Code готовий.",
+  "{n} messages queued, sent one by one when the current task is done": {"one": "{n} повідомлення в черзі, буде надіслано після поточного завдання", "few": "{n} повідомлення в черзі, будуть надіслані по черзі після поточного завдання", "many": "{n} повідомлень у черзі, будуть надіслані по черзі після поточного завдання", "other": "{n} повідомлень у черзі, будуть надіслані по черзі після поточного завдання"},
+  "Queue paused: {n} messages waiting": {"one": "Чергу призупинено: чекає {n} повідомлення", "few": "Чергу призупинено: чекають {n} повідомлення", "many": "Чергу призупинено: чекає {n} повідомлень", "other": "Чергу призупинено: чекає {n} повідомлень"},
+  "Resume": "Продовжити",
+  "Add to queue": "Додати в чергу",
+  "Wait for the current task to finish before compacting.": "Дочекайтеся завершення поточного завдання, перш ніж стискати.",
+  "Queue a message…  (Enter to add it, sent when the current task is done)": "Додайте повідомлення в чергу…  (Enter, щоб додати; буде надіслано після поточного завдання)"
 }

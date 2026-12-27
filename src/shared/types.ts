@@ -259,6 +259,15 @@ export interface Checkpoint {
   partial?: boolean
 }
 
+/** A message written while the chat was working, sent once the current task is done. */
+export interface QueuedMessage {
+  id: string
+  text: string
+  /** How many images and PDFs go with it. */
+  attachments: number
+  skills?: string[]
+}
+
 export interface ChatMeta {
   id: string
   title: string
@@ -275,6 +284,8 @@ export interface ChatMeta {
   running: boolean
   /** A tool call in this chat is waiting for the user's approval or answer. */
   awaitingApproval: boolean
+  /** Messages waiting for their turn, next first. Kept in memory only. */
+  queued?: QueuedMessage[]
 }
 
 export type ToolApprovalMode = 'ask' | 'auto'
@@ -711,7 +722,11 @@ export interface OctoApi {
   archiveChat(id: string, archived: boolean): Promise<ChatMeta | null>
   renameChat(id: string, title: string): Promise<ChatMeta | null>
   /** Sends a message, optionally with images (picked, dropped or pasted). Needs text or at least one image. */
+  /** Sends a message, or queues it when the chat is working. */
   send(chatId: string, text: string, images?: ImageUpload[], skills?: string[]): Promise<void>
+  unqueue(chatId: string, queuedId: string): Promise<void>
+  /** Sends the next queued message of an idle chat (the queue pauses after Stop or an error). */
+  resumeQueue(chatId: string): Promise<void>
   /** The skills an agent may use (all of them without an agent id), for pickers. */
   listSkills(agentId?: string): Promise<SkillInfo[]>
   /** An image stored with a chat, as a "data:" URL; null if the file is gone. */

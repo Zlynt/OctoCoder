@@ -312,6 +312,8 @@ function registerIpc(): void {
       Array.isArray(skillNames) ? skillNames.filter((n) => typeof n === 'string') : undefined
     )
   )
+  ipcMain.handle('chat:unqueue', (_e, id: string, queuedId: string) => engine.unqueue(id, queuedId))
+  ipcMain.handle('chat:resume-queue', (_e, id: string) => engine.resumeQueue(id))
   ipcMain.handle('skills:list', (_e, agentId?: string) =>
     (agentId ? engine.skillsFor(agentStore.get(agentId) ?? engine.agentFor({ agentId })) : skills.list()).map((s) => ({
       name: s.name,

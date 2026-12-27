@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUp, Brain, ChevronUp, FileText, FoldVertical, ImagePlus, Sparkles, Square, X } from 'lucide-react'
+import { ArrowUp, Brain, ChevronUp, FileText, FoldVertical, ImagePlus, ListPlus, Play, Sparkles, Square, X } from 'lucide-react'
 import { formatPercent, formatTokens, type SliceKey, type TokenStats } from '@shared/tokens'
 import { Donut, DonutCenter, Legend } from '@/components/TokenPie'
-import { IMAGE_MIME_TYPES, MAX_IMAGES_PER_MESSAGE, PDF_MIME, THINKING_EFFORTS, type ImageUpload, type SkillInfo, type ThinkingEffort } from '@shared/types'
+import { IMAGE_MIME_TYPES, MAX_IMAGES_PER_MESSAGE, PDF_MIME, THINKING_EFFORTS, type ImageUpload, type QueuedMessage, type SkillInfo, type ThinkingEffort } from '@shared/types'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -27,6 +27,10 @@ interface Props {
   /** Text and images to put in the box (set after a rewind); a new nonce replaces what is there. */
   seed?: { chatId: string; text: string; images?: ImageUpload[]; nonce: number }
   onSend: (text: string, images: ImageUpload[], skills: string[]) => void
+  /** Messages waiting for the current task to finish. */
+  queued?: QueuedMessage[]
+  onUnqueue: (queuedId: string) => void
+  onResumeQueue: () => void
   /** Summarizes the conversation to free up context ("/compact [focus]" or the meter's button); unset when there is nothing to compact. */
   onCompact?: (instructions: string) => void
   onStop: () => void
@@ -55,10 +59,13 @@ export function Composer({
   stats,
   seed,
   onSend,
+  queued,
+  onUnqueue,
+  onResumeQueue,
   onCompact,
   onStop
 }: Props) {
-  const { t } = useI18n()
+  const { t, tn } = useI18n()
   // Keep an unsent draft per chat while switching between them.
   const drafts = useRef(new Map<string, string>())
   const imageDrafts = useRef(new Map<string, Attachment[]>())
@@ -198,9 +205,10 @@ export function Composer({
 
   const submit = () => {
     const value = text.trim()
-    if ((!value && !attachments.length) || running) return
+    if (!value && !attachments.length) return
     const command = COMPACT_COMMAND.exec(value)
     if (command && !attachments.length) {
+      if (running) return setProblem(t('Wait for the current task to finish before compacting.'))
       if (!onCompact) return setProblem(t('There is nothing to compact yet.'))
       onCompact(command[1]?.trim() ?? '')
       update('')
@@ -237,6 +245,49 @@ export function Composer({
           e.target.value = '' // picking the same file again must still fire
         }}
       />
+      {queued && queued.length > 0 && (
+        <div className="mb-1.5 rounded-xl border bg-muted/40 p-1.5 text-xs">
+          <div className="flex items-center gap-2 px-1.5 pb-1 text-muted-foreground">
+            <span className="flex-1">
+              {running
+                ? tn(queued.length, '{n} message queued, sent when the current task is done', '{n} messages queued, sent one by one when the current task is done')
+                : tn(queued.length, 'Queue paused: {n} message waiting', 'Queue paused: {n} messages waiting')}
+            </span>
+            {!running && (
+              <button type="button" className="flex items-center gap-1 rounded px-1 text-foreground hover:bg-accent" onClick={onResumeQueue}>
+                <Play className="size-3" /> {t('Resume')}
+              </button>
+            )}
+          </div>
+          <ol className="max-h-32 overflow-auto">
+            {queued.map((q) => (
+              <li key={q.id} className="flex items-center gap-2 rounded-md px-1.5 py-1 hover:bg-accent">
+                <span className="min-w-0 flex-1 truncate" title={q.text}>
+                  {q.text}
+                </span>
+                {q.skills?.map((name) => (
+                  <span key={name} className="flex shrink-0 items-center gap-1 text-muted-foreground">
+                    <Sparkles className="size-3" /> {name}
+                  </span>
+                ))}
+                {q.attachments > 0 && (
+                  <span className="flex shrink-0 items-center gap-1 text-muted-foreground">
+                    <FileText className="size-3" /> {q.attachments}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
+                  title={t('Remove')}
+                  onClick={() => onUnqueue(q.id)}
+                >
+                  <X className="size-3" />
+                </button>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
       <div className="relative rounded-2xl border bg-card shadow-sm focus-within:ring-2 focus-within:ring-ring/40">
         {suggestions.length > 0 && (
           <div
@@ -348,7 +399,7 @@ export function Composer({
             ref={ref}
             value={text}
             rows={1}
-            placeholder={placeholder ?? t('Message {name}…  (Enter to send, Shift+Enter for a new line)', { name: 'OctoCoder' })}
+            placeholder={running ? t('Queue a message…  (Enter to add it, sent when the current task is done)') : placeholder ?? t('Message {name}…  (Enter to send, Shift+Enter for a new line)', { name: 'OctoCoder' })}
             className="max-h-60 min-h-10 min-w-32 flex-1 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
             onChange={(e) => update(e.target.value)}
             onPaste={(e) => {
@@ -400,13 +451,14 @@ export function Composer({
               ))}
             </SelectContent>
           </Select>
-          {running ? (
+          {running && (
             <Button size="icon" variant="secondary" className="size-9 rounded-xl" onClick={onStop} title={t('Stop')}>
               <Square className="fill-current" />
             </Button>
-          ) : (
-            <Button size="icon" className="size-9 rounded-xl" disabled={!canSend} onClick={submit} title={t('Send')}>
-              <ArrowUp />
+          )}
+          {(!running || canSend) && (
+            <Button size="icon" className="size-9 rounded-xl" disabled={!canSend} onClick={submit} title={running ? t('Add to queue') : t('Send')}>
+              {running ? <ListPlus /> : <ArrowUp />}
             </Button>
           )}
         </div>
