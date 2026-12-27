@@ -48,6 +48,7 @@ import type {
 
 import { DEFAULT_QUESTION_TIMEOUT, MAX_IMAGES_PER_MESSAGE, PDF_MIME, THINKING_EFFORTS, agentHarness, resolveServer, type AgentHarness, type DocumentRef, type ModelServer, type UserMessage } from '@shared/types'
 import { DocumentStore, documentsNote } from './documents'
+import { copyFiles, fileArgs } from './delegatedFiles'
 
 type Decision = ApprovalDecision | 'cancel'
 
@@ -750,12 +751,17 @@ export class ChatEngine {
           ? `Delegate a task to a fresh copy of yourself (the "${sub.name}" agent), for example to work on a separate part of the job without filling up this conversation. `
           : `Delegate a task to the "${sub.name}" agent. ${sub.description} `) +
         'It works on its own with its own tools and cannot see this conversation, so give it complete, ' +
-        'self-contained instructions. Returns its final answer.',
+        'self-contained instructions. It cannot see your images or PDFs either unless you pass them in "files". Returns its final answer.',
       parameters: {
         type: 'object',
         properties: {
           task: { type: 'string', description: 'What the agent should do, with every detail it needs' },
-          context: { type: 'string', description: 'Optional background: relevant files, changes made, requirements' }
+          context: { type: 'string', description: 'Optional background: relevant files, changes made, requirements' },
+          files: {
+            type: 'array',
+            items: { type: 'string' },
+            description: `Optional paths of images and PDFs to hand over (at most ${MAX_IMAGES_PER_MESSAGE}): attachments of this conversation or files in the workspace. The agent gets them with its task.`
+          }
         },
         required: ['task']
       },
@@ -951,7 +957,7 @@ export class ChatEngine {
       }
       const body: Record<string, unknown> = {
         model: this.serverModel(chat, agent, server),
-        messages: buildApiMessages(chat, agent, settings, memory, this.deps.images, sendImages),
+        messages: buildApiMessages(chat, agent, settings, memory, this.deps.images, sendImages, 0, tools.some((t) => !!t.agentId)),
         temperature: agent.temperature ?? settings.temperature,
         stream_options: { include_usage: true }
       }
@@ -1201,14 +1207,17 @@ export class ChatEngine {
     // Claude Code runs its own tools, so snapshot the workspace up front (nothing to undo when it only plans).
     if (agent.permissionMode !== 'plan') await this.ensureCheckpoint(chat, workspace, true)
 
-    let prompt = userText(lastUser)
+    // Where the pictures are, for an agent that can hand them to another one.
+    const canShare = agent.permissionMode !== 'plan' && this.delegationTools(agent, this.chains.get(chat.id) ?? [agent.id]).length > 0
+    const shared = canShare ? this.deps.images : undefined
+    let prompt = userText(lastUser, shared)
     const images = (lastUser.images ?? []).flatMap((ref) => {
       const img = this.deps.images.load(ref.id)
       return img ? [{ mimeType: img.mimeType, data: img.data.toString('base64') }] : []
     })
     if (!chat.claudeSessionId) {
       // New session (first message, regenerate, or switched agent): replay earlier turns as text.
-      const history = transcript(chat.messages.slice(0, chat.messages.indexOf(lastUser)))
+      const history = transcript(chat.messages.slice(0, chat.messages.indexOf(lastUser)), shared)
       if (history) prompt = `Earlier in this conversation:\n${history}\n\nCurrent message:\n${prompt}`
     }
 
@@ -1738,6 +1747,7 @@ export class ChatEngine {
     if (mode === 'both') {
       for (const child of this.deps.store.all().filter((c) => c.parentId === chat.id && c.createdAt >= target.createdAt)) {
         this.deps.images.removeFromChat(child)
+        this.deps.documents.removeFromChat(child)
         this.deps.store.delete(child.id)
       }
       // The message's pictures go back into the composer; their files are removed with the messages.
@@ -1839,6 +1849,17 @@ export class ChatEngine {
     if (!task) throw new Error('"task" is required')
     const context = typeof args.context === 'string' && args.context.trim() ? `\n\nContext:\n${args.context.trim()}` : ''
 
+    const files = fileArgs(args.files)
+    const settings = this.deps.getSettings()
+    const workspaceDir = path.resolve(expandHome(this.agentFor(parent).workspaceDir || settings.workspaceDir))
+    const { images, documents } = copyFiles(files, { chat: parent, workspaceDir }, this.deps)
+    // A local agent reads PDFs with read_pdf; without it the files would reach it only as paths.
+    if (documents.length && agentHarness(sub, settings) === 'openai' && !this.toolsForAgent(sub, []).some((t) => t.name === 'read_pdf')) {
+      this.deps.images.remove(images)
+      this.deps.documents.remove(documents)
+      throw new Error(`The ${sub.name} agent cannot read PDFs (it has no read_pdf tool). Choose another agent, or put the text it needs in "context".`)
+    }
+
     const child = this.deps.store.create({
       title: `${sub.name}: ${task.replace(/\s+/g, ' ').slice(0, 60)}`,
       agentId: sub.id,
@@ -1848,7 +1869,14 @@ export class ChatEngine {
     msg.childChatId = child.id
     this.changed(parent, msg)
     this.emit({ chatId: child.id, type: 'chat-updated', meta: this.meta(child) })
-    this.push(child, { id: uid(), role: 'user', content: task + context, createdAt: Date.now() })
+    this.push(child, {
+      id: uid(),
+      role: 'user',
+      content: task + context,
+      ...(images.length ? { images } : {}),
+      ...(documents.length ? { documents } : {}),
+      createdAt: Date.now()
+    })
 
     const error = await this.run(child, signal, this.chains.get(parent.id) ?? [this.agentFor(parent).id])
     if (error) throw new Error(`The ${sub.name} agent did not finish: ${error}`)
@@ -2257,7 +2285,9 @@ function buildApiMessages(
   images: ImageStore,
   sendImages = true,
   /** Cut tool results to this many characters (0 = keep them whole). */
-  toolChars = 0
+  toolChars = 0,
+  /** The agent can delegate: give the pictures' paths, so it can hand them over. */
+  sharePaths = false
 ): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = []
   const system = renderSystemPrompt(agent, settings, memory).trim()
@@ -2286,7 +2316,8 @@ function buildApiMessages(
     const parts: unknown[] = []
     for (const { tool, refs } of toolImages) {
       const label = `[OctoCoder] ${refs.length === 1 ? 'Image' : `${refs.length} images`} returned by the ${tool} tool:`
-      parts.push({ type: 'text', text: label }, ...(withImages('', refs) as unknown[]))
+      const paths = sharePaths ? `\n${imagePaths(refs, images)}` : ''
+      parts.push({ type: 'text', text: label + paths }, ...(withImages('', refs) as unknown[]))
     }
     out.push({ role: 'user', content: parts })
     toolImages = []
@@ -2298,7 +2329,7 @@ function buildApiMessages(
     if (m.role === 'compaction') {
       if (m.status === 'done') out.push({ role: 'user', content: compactionNote(m.content) })
     } else if (m.role === 'user') {
-      const text = userText(m)
+      const text = userText(m, sharePaths ? images : undefined)
       out.push({ role: 'user', content: m.images?.length ? withImages(text, m.images) : text })
     } else if (m.role === 'notice') {
       out.push({ role: 'user', content: `[OctoCoder notice] ${m.content}` })
@@ -2314,7 +2345,9 @@ function buildApiMessages(
     } else {
       const attached = m.images?.length && !sendImages ? '\n[The image this tool returned is not shown: the model server cannot read images.]' : m.images?.length ? `\n[${m.images.length === 1 ? 'The image is' : `The ${m.images.length} images are`} attached in the next message.]` : ''
       const content = toolChars > 0 ? truncate(m.content, toolChars) : m.content
-      out.push({ role: 'tool', tool_call_id: m.tool_call_id, content: (content || '(no output)') + attached })
+      // Pictures the model cannot see can still be handed to an agent that can.
+      const hidden = sharePaths && !sendImages && m.images?.length ? `\n${imagePaths(m.images, images)}` : ''
+      out.push({ role: 'tool', tool_call_id: m.tool_call_id, content: (content || '(no output)') + attached + hidden })
       if (m.images?.length) toolImages.push({ tool: m.name, refs: m.images })
     }
   }
@@ -2354,13 +2387,14 @@ function delegationNote(delegates: Tool[], agents: AgentDefinition[]): string {
 }
 
 /** Earlier turns as plain text, to seed a fresh Claude Code session. */
-function transcript(messages: Message[]): string {
+function transcript(messages: Message[], images?: ImageStore): string {
   return activeHistory(messages)
     .map((m) => {
       if (m.role === 'compaction') return m.status === 'done' ? `Summary of the earlier conversation:\n${m.content}` : ''
       if (m.role === 'user') {
         const pics = m.images?.length ? ` [${m.images.length} image${m.images.length === 1 ? '' : 's'} attached, no longer available]` : ''
-        return `User: ${m.content}${pics}`
+        const files = images ? [m.images?.length ? imagePaths(m.images, images) : '', documentsNote(m.documents)].filter(Boolean) : []
+        return [`User: ${m.content}${pics}`, ...files].join('\n')
       }
       if (m.role === 'assistant' && m.content.trim()) return `Assistant: ${m.content.trim()}`
       return ''
@@ -2370,6 +2404,17 @@ function transcript(messages: Message[]): string {
 }
 
 /** What the model reads for a user message: the text, then attached PDFs, then the skills the user picked. */
-function userText(m: UserMessage): string {
-  return [m.content, documentsNote(m.documents), m.skillText].filter(Boolean).join('\n\n')
+function userText(m: UserMessage, images?: ImageStore): string {
+  const pictures = images && m.images?.length ? `Attached images:\n${imagePaths(m.images, images)}` : ''
+  return [m.content, pictures, documentsNote(m.documents), m.skillText].filter(Boolean).join('\n\n')
+}
+
+/** One "- name: path" line per stored picture. */
+function imagePaths(refs: ImageRef[], images: ImageStore): string {
+  return refs
+    .flatMap((ref) => {
+      const file = images.pathOf(ref.id)
+      return file ? [`- ${ref.name ?? 'image'}: ${file}`] : []
+    })
+    .join('\n')
 }

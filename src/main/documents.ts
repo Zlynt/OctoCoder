@@ -45,7 +45,7 @@ export class DocumentStore {
 export function documentsNote(documents: DocumentRef[] | undefined): string {
   if (!documents?.length) return ''
   return (
-    'The user attached these PDF files. Read them with the read_pdf tool (use its "pages" argument for long ones):\n' +
+    'These PDF files are attached. Read them with the read_pdf tool (use its "pages" argument for long ones):\n' +
     documents.map((d) => `- ${d.name}: ${d.path}`).join('\n')
   )
 }

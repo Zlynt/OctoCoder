@@ -132,6 +132,11 @@ export class ImageStore {
     return null
   }
 
+  /** Where an image is stored, so an agent can name it when handing it to another one. */
+  pathOf(id: string): string | null {
+    return this.fileFor(id)?.file ?? null
+  }
+
   load(id: string): StoredImage | null {
     const found = this.fileFor(id)
     if (!found) return null
