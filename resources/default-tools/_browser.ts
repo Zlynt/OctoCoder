@@ -484,12 +484,13 @@ export function detectChallenge(): Challenge | null {
   const anyFrame = (re: RegExp) => allFrames.some((f) => re.test(f.src || ''))
   /** Check pages are short; an article that merely talks about security checks is not one. */
   const short = text.length < 2500
-  // Cloudflare's own check page, recognised in any language by its markup: the challenge scripts, the
+  // Cloudflare's own check page, recognised in any language by its markup: the script that runs the check
+  // (not just any "challenge-platform" script: Cloudflare adds one to ordinary pages too), the
   // _cf_chl_opt settings (read from the page's script text, as this may run where the page's globals are not
   // visible) and the "Performance and security by Cloudflare" link.
   const cloudflareCheck =
     !!document.querySelector(
-      '#challenge-form, #challenge-running, #cf-challenge-running, script[src*="/cdn-cgi/challenge-platform/"], form[action*="__cf_chl"], a[href*="utm_source=challenge"]'
+      '#challenge-form, #challenge-running, #cf-challenge-running, script[src*="/cdn-cgi/challenge-platform/"][src*="/orchestrate/"], form[action*="__cf_chl"], a[href*="utm_source=challenge"]'
     ) || Array.from(document.scripts).some((el) => !el.src && el.text.includes('_cf_chl_opt'))
   const cloudflare =
     cloudflareCheck ||
@@ -604,7 +605,7 @@ export async function passChallenge(page: WebContents, signal: AbortSignal): Pro
 
     // A person is needed: say so in the window, make it flash, and send a notification.
     const frame = state.frame
-    activity('Needs you: complete the security check in the page', true, true)
+    activity(`Needs you: ${first.vendor} security check, complete it in the page`, true, true)
     if (frame?.isAlive()) {
       frame.reveal()
       frame.flash(true)
