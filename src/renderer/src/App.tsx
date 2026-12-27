@@ -20,6 +20,7 @@ import { activeHistory, tokenStats } from '@shared/tokens'
 import { MENU_LABELS, type MenuCommand } from '@shared/menu'
 import { cn } from '@/lib/utils'
 import { useServerModels } from '@/lib/servers'
+import { useNarrowScreen } from '@/lib/screen'
 import { N_, useI18n } from '@/lib/i18n'
 
 const SUGGESTIONS = [
@@ -37,12 +38,17 @@ export default function App() {
   const [knowledgeOpen, setKnowledgeOpen] = useState(false)
   // The sidebar with the chat history can be hidden (⌘B, View menu or the button in the header); remembered.
   const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem('octo.sidebar') !== 'hidden')
+  // On a narrow screen it is a drawer over the chat instead: closed at first, and after each choice.
+  const narrow = useNarrowScreen()
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const sidebarShown = narrow ? drawerOpen : sidebarOpen
   const toggleSidebar = useCallback(() => {
+    if (narrow) return setDrawerOpen((open) => !open)
     setSidebarOpen((open) => {
       localStorage.setItem('octo.sidebar', open ? 'hidden' : 'shown')
       return !open
     })
-  }, [])
+  }, [narrow])
   // The agent's browser docked on the right: the native view covers this strip, so the chat leaves it empty.
   const [dockOpen, setDockOpen] = useState(false)
   const [dockWidth, setDockWidth] = useState(520)
@@ -298,37 +304,52 @@ export default function App() {
             style={{ right: dockPx }}
           />
         )}
-        {sidebarOpen && (
+        {sidebarShown && (
+          <div className="flex max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:shadow-xl">
           <Sidebar
             view={view}
-            onViewChange={setView}
+            onViewChange={(v) => {
+              setDrawerOpen(false)
+              setView(v)
+            }}
             chats={store.chats}
             agents={agents}
             activeId={store.activeId}
-            onSelect={openChat}
-            onNew={() => void newChat()}
+            onSelect={(id) => {
+              setDrawerOpen(false)
+              openChat(id)
+            }}
+            onNew={() => {
+              setDrawerOpen(false)
+              void newChat()
+            }}
             onDelete={(id) => void store.deleteChat(id)}
             onArchive={(id, archived) =>
               void store.archiveChat(id, archived).catch((err) => setSendError(cleanIpcError(err)))
             }
             onRename={(id, title) => void store.renameChat(id, title)}
-            onOpenSettings={() => openSettings()}
+            onOpenSettings={() => {
+              setDrawerOpen(false)
+              openSettings()
+            }}
           />
+          </div>
         )}
+        {narrow && drawerOpen && <div className="fixed inset-0 z-30 bg-black/50" onClick={() => setDrawerOpen(false)} />}
 
         <main className="flex min-w-0 flex-1 flex-col">
-          <header className={cn('drag @container flex h-12 min-w-0 shrink-0 items-center gap-3 overflow-hidden border-b px-6 @max-3xl:gap-2 @max-3xl:px-3', !sidebarOpen && window.octo.platform === 'darwin' && 'pl-24')}>
+          <header className={cn('drag @container flex h-12 min-w-0 shrink-0 items-center gap-3 overflow-hidden border-b px-6 @max-3xl:gap-2 @max-3xl:px-3 max-md:h-auto max-md:min-h-12 max-md:flex-wrap max-md:py-2', !sidebarShown && window.octo.platform === 'darwin' && 'pl-24')}>
             <button
               onClick={toggleSidebar}
-              title={sidebarOpen ? t('Hide sidebar (⌘B)') : t('Show sidebar (⌘B)')}
-              aria-label={sidebarOpen ? t('Hide sidebar') : t('Show sidebar')}
+              title={sidebarShown ? t('Hide sidebar (⌘B)') : t('Show sidebar (⌘B)')}
+              aria-label={sidebarShown ? t('Hide sidebar') : t('Show sidebar')}
               className="no-drag -ml-2 flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
             >
-              {sidebarOpen ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
+              {sidebarShown ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
             </button>
             {view === 'chat' ? (
               <>
-                <h1 className="min-w-0 truncate text-sm font-medium">{active?.title ?? 'OctoCoder'}</h1>
+                <h1 className="min-w-0 truncate text-sm font-medium max-md:max-w-[calc(100%-3rem)]">{active?.title ?? 'OctoCoder'}</h1>
                 <AgentPicker agents={agents} value={agent?.id} onChange={(id) => void chooseAgent(id)} disabled={store.running} />
               </>
             ) : (
@@ -428,7 +449,7 @@ export default function App() {
                       {agent ? `${agent.name}: ${agent.description}` : t('Running locally with your tools.')}
                     </p>
                   </div>
-                  <div className="grid w-full max-w-xl grid-cols-2 gap-2">
+                  <div className="grid w-full max-w-xl grid-cols-2 gap-2 max-sm:grid-cols-1">
                     {SUGGESTIONS.map((s) => (
                       <button
                         key={s}

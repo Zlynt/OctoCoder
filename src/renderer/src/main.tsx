@@ -1,3 +1,4 @@
+import '@/lib/webApi' // first: in a web browser it provides window.octo
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'

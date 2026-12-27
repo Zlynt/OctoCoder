@@ -140,7 +140,7 @@ const UserBubble = memo(function UserBubble({ message, checkpoints, canRewind, o
         </div>
         )
       )}
-      <div className={cn('flex gap-0.5 opacity-0 transition group-hover:opacity-100', editing && 'hidden')}>
+      <div className={cn('flex gap-0.5 opacity-0 transition group-hover:opacity-100 pointer-coarse:opacity-100', editing && 'hidden')}>
         {message.content && <CopyButton text={message.content} />}
         {canRewind && (
           <IconAction label={t('Edit and continue from here (removes the messages after it and undoes their file changes)')} onClick={startEdit}>
@@ -491,7 +491,7 @@ const AssistantReply = memo(function AssistantReply({
         </div>
       )}
       {!streaming && (hasContent || canRegenerate) && (
-        <div className="flex gap-0.5 opacity-0 transition group-hover:opacity-100">
+        <div className="flex gap-0.5 opacity-0 transition group-hover:opacity-100 pointer-coarse:opacity-100">
           {hasContent && <CopyButton text={message.content} />}
           {canRegenerate && (
             <IconAction label={t('Regenerate')} onClick={onRegenerate}>
@@ -569,7 +569,7 @@ export function MessageList({
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
     <div ref={scrollRef} className="flex-1 overflow-y-auto" onScroll={checkPosition}>
-      <div className="mx-auto flex max-w-3xl flex-col gap-5 px-6 py-6">
+      <div className="mx-auto flex max-w-3xl flex-col gap-5 px-6 py-6 max-md:px-3">
         {messages.map((m, i) => {
           if (m.role === 'user')
             return (

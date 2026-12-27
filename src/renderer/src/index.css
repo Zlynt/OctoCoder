@@ -125,6 +125,19 @@
   }
 }
 
+/* The web access on phones: fit what the browser's bars leave, and no zooming in on a focused field. */
+@media (max-width: 767px) {
+  #root {
+    height: 100dvh;
+  }
+}
+@media (pointer: coarse) {
+  input,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
 /* Window drag regions (macOS hidden title bar). */
 .drag {
   -webkit-app-region: drag;

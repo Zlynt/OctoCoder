@@ -92,8 +92,8 @@ export function AutomationsView({ state, agents, settings, onOpenChat }: Props) 
   }
 
   return (
-    <div className="flex min-h-0 flex-1">
-      <div className="flex w-72 shrink-0 flex-col border-r">
+    <div className="flex min-h-0 flex-1 max-md:flex-col">
+      <div className="flex w-72 shrink-0 flex-col border-r max-md:max-h-[35%] max-md:w-full max-md:border-r-0 max-md:border-b">
         <div className="flex items-center gap-2 border-b px-4 py-3">
           <h2 className="mr-auto font-semibold">{t('Automations')}</h2>
           <Button
@@ -164,7 +164,7 @@ export function AutomationsView({ state, agents, settings, onOpenChat }: Props) 
         )}
       </div>
 
-      <div className="min-w-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         {creating ? (
           <AutomationEditor
             key="new"
@@ -261,8 +261,8 @@ function AutomationEditor({
   const hookUrl = trig.type === 'webhook' && state?.webhookUrl ? `${state.webhookUrl}${draft.id || '<id>'}?token=${trig.secret}` : ''
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6 p-6">
-      <div className="flex items-center gap-2">
+    <div className="mx-auto max-w-3xl space-y-6 p-6 max-md:p-4">
+      <div className="flex items-center gap-2 max-md:flex-wrap">
         <h2 className="mr-auto text-lg font-semibold">{isNew ? t('New automation') : automation.name}</h2>
         {!isNew && (
           <>

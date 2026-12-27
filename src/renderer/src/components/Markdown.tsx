@@ -117,7 +117,7 @@ function CodeBlock({ node: _node, ...props }: ComponentProps<'pre'> & { node?: u
       <pre {...props} />
       <button
         onClick={copy}
-        className="absolute top-2 right-2 rounded-md border bg-background/80 p-1.5 text-muted-foreground opacity-0 transition group-hover/code:opacity-100 hover:text-foreground"
+        className="absolute top-2 right-2 rounded-md border bg-background/80 p-1.5 text-muted-foreground opacity-0 transition group-hover/code:opacity-100 pointer-coarse:opacity-100 hover:text-foreground"
         title={t('Copy code')}
       >
         {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}

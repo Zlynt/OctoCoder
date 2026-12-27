@@ -69,8 +69,8 @@ export function AgentsView({ state, settings, onSettingsChange, onStartChat }: P
   const current = creating ? null : agents.find((a) => a.id === selected)
 
   return (
-    <div className="flex min-h-0 flex-1">
-      <div className="flex w-72 shrink-0 flex-col border-r">
+    <div className="flex min-h-0 flex-1 max-md:flex-col">
+      <div className="flex w-72 shrink-0 flex-col border-r max-md:max-h-[35%] max-md:w-full max-md:border-r-0 max-md:border-b">
         <div className="flex items-center gap-2 border-b px-4 py-3">
           <h2 className="mr-auto font-semibold">{t('Agents')}</h2>
           <Button
@@ -140,7 +140,7 @@ export function AgentsView({ state, settings, onSettingsChange, onStartChat }: P
         {state && <div className="truncate border-t px-4 py-2 font-mono text-[11px] text-muted-foreground">{state.dir}</div>}
       </div>
 
-      <div className="min-w-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
         {creating ? (
           <AgentEditor
             key="new"
@@ -249,8 +249,8 @@ function AgentEditor({
   }
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6 p-6">
-      <div className="flex items-center gap-2">
+    <div className="mx-auto max-w-3xl space-y-6 p-6 max-md:p-4">
+      <div className="flex items-center gap-2 max-md:flex-wrap">
         <h2 className="mr-auto text-lg font-semibold">{isNew ? t('New agent') : agent.name}</h2>
         {!isNew && (
           <>
@@ -391,7 +391,7 @@ function AgentEditor({
             />
           )}
         </Field>
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-2 gap-4 max-sm:grid-cols-1">
           <Field label={t('Temperature')}>
             <Input
               type="number"

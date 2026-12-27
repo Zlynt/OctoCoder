@@ -24,6 +24,7 @@ import { loadShellPath } from './shellPath'
 import { showSplash } from './splash'
 import { appAuthor, appHomepage, appVersion, Updater } from './updater'
 import { AppMenu } from './menu'
+import { WebServer } from './webServer'
 import type { MenuCommand, MenuState } from '@shared/menu'
 import type {
   AgentDefinition,
@@ -39,7 +40,8 @@ import type {
   Settings,
   ThinkingEffort,
   AgentHarness,
-  RewindResult
+  RewindResult,
+  WebAccess
 } from '@shared/types'
 
 const APP_NAME = 'OctoCoder'
@@ -111,6 +113,26 @@ let images: ImageStore
 let documents: DocumentStore
 let updater: Updater
 let appMenu: AppMenu | undefined
+let web: WebServer | undefined
+
+/** Every call of window.octo, so the web access can run the same ones. */
+const handlers = new Map<string, (...args: any[]) => unknown>()
+function handle(channel: string, listener: (event: Electron.IpcMainInvokeEvent, ...args: any[]) => unknown): void {
+  handlers.set(channel, listener as (...args: any[]) => unknown)
+  ipcMain.handle(channel, listener)
+}
+
+/** Not for a web browser: they act on this computer's screen, or change who may connect. */
+const DESKTOP_ONLY = /^(web:|dialog:|shell:|browser:|update:(download|install)$|agents:(export|import)$|mcp:sign-in$)/
+
+async function invokeFromWeb(channel: string, args: unknown[]): Promise<unknown> {
+  // A browser saves and picks files itself: only the contents travel.
+  if (channel === 'web:agent-export') return agentStore.exportJson(String(args[0]))
+  if (channel === 'web:agent-import') return agentStore.importJson(String(args[0]))
+  const listener = handlers.get(channel)
+  if (!listener || DESKTOP_ONLY.test(channel)) throw new Error('This is only available in the desktop app')
+  return listener(undefined, ...args)
+}
 
 const allTools = (): Tool[] => [...toolLoader.tools(), ...mcp.tools()]
 const resolveDir = (dir: string) => path.resolve(dir.replace(/^~(?=$|\/)/, os.homedir()))
@@ -173,6 +195,7 @@ function createWindow(withSplash = false): BrowserWindow {
 
 function send(channel: string, payload: unknown): void {
   mainWindow?.webContents.send(channel, payload)
+  if (channel !== 'browser:dock') web?.broadcast(channel, payload) // the docked browser is only in the app
 }
 
 const emit = (event: ChatEvent) => send('chat:event', event)
@@ -256,22 +279,24 @@ function rootChat(chat: Chat): Chat {
 }
 
 function registerIpc(): void {
-  ipcMain.handle('chats:list', () => store.all().map((c) => engine.meta(c)))
-  ipcMain.handle('chats:get', (_e, id: string) => store.get(id) ?? null)
-  ipcMain.handle('chats:create', (_e, agentId?: string) => {
+  handle('chats:list', () => store.all().map((c) => engine.meta(c)))
+  handle('chats:get', (_e, id: string) => store.get(id) ?? null)
+  handle('chats:create', (_e, agentId?: string) => {
     const agent = agentId ?? settings.get().defaultAgentId
     // Reuse an existing empty chat for the same agent instead of piling up blank ones.
     const empty = store
       .all()
       .find((c) => c.messages.length === 0 && !c.parentId && !c.automationId && !c.archived && (c.agentId ?? agent) === agent)
-    return engine.meta(empty ?? store.create({ agentId: agent }))
+    const meta = engine.meta(empty ?? store.create({ agentId: agent }))
+    emit({ chatId: meta.id, type: 'chat-updated', meta }) // the app and web pages list the same chats
+    return meta
   })
-  ipcMain.handle('chats:set-agent', (_e, chatId: string, agentId: string) => engine.setAgent(chatId, agentId))
-  ipcMain.handle('chats:set-model', (_e, chatId: string, harness?: AgentHarness, model?: string, server?: string) =>
+  handle('chats:set-agent', (_e, chatId: string, agentId: string) => engine.setAgent(chatId, agentId))
+  handle('chats:set-model', (_e, chatId: string, harness?: AgentHarness, model?: string, server?: string) =>
     engine.setModel(chatId, harness, model, server)
   )
-  ipcMain.handle('chats:set-effort', (_e, chatId: string, effort?: ThinkingEffort) => engine.setEffort(chatId, effort))
-  ipcMain.handle('chats:delete', (_e, id: string) => {
+  handle('chats:set-effort', (_e, chatId: string, effort?: ThinkingEffort) => engine.setEffort(chatId, effort))
+  handle('chats:delete', (_e, id: string) => {
     const stopTree = (chatId: string) => {
       engine.stop(chatId)
       for (const c of store.all()) if (c.parentId === chatId) stopTree(c.id)
@@ -295,17 +320,20 @@ function registerIpc(): void {
     }
     closeBrowsers(id)
     store.delete(id)
+    send('chats:reload', null)
   })
-  ipcMain.handle('chats:archive', (_e, id: string, archived: boolean) => engine.archive(id, !!archived))
-  ipcMain.handle('chats:rename', (_e, id: string, title: string) => {
+  handle('chats:archive', (_e, id: string, archived: boolean) => engine.archive(id, !!archived))
+  handle('chats:rename', (_e, id: string, title: string) => {
     const chat = store.get(id)
     if (!chat) return null
     chat.title = title.trim() || chat.title
     store.saveNow(chat)
-    return engine.meta(chat)
+    const meta = engine.meta(chat)
+    emit({ chatId: id, type: 'chat-updated', meta })
+    return meta
   })
 
-  ipcMain.handle('chat:send', (_e, id: string, text: string, uploads?: ImageUpload[], skillNames?: string[]) =>
+  handle('chat:send', (_e, id: string, text: string, uploads?: ImageUpload[], skillNames?: string[]) =>
     engine.send(
       id,
       String(text ?? ''),
@@ -313,32 +341,32 @@ function registerIpc(): void {
       Array.isArray(skillNames) ? skillNames.filter((n) => typeof n === 'string') : undefined
     )
   )
-  ipcMain.handle('chat:unqueue', (_e, id: string, queuedId: string) => engine.unqueue(id, queuedId))
-  ipcMain.handle('chat:resume-queue', (_e, id: string) => engine.resumeQueue(id))
-  ipcMain.handle('skills:list', (_e, agentId?: string) =>
+  handle('chat:unqueue', (_e, id: string, queuedId: string) => engine.unqueue(id, queuedId))
+  handle('chat:resume-queue', (_e, id: string) => engine.resumeQueue(id))
+  handle('skills:list', (_e, agentId?: string) =>
     (agentId ? engine.skillsFor(agentStore.get(agentId) ?? engine.agentFor({ agentId })) : skills.list()).map((s) => ({
       name: s.name,
       description: s.description
     }))
   )
-  ipcMain.handle('images:get', (_e, id: string) => images.dataUrl(String(id)))
-  ipcMain.handle('chat:stop', (_e, id: string) => engine.stop(id))
-  ipcMain.handle('chat:regenerate', (_e, id: string) => engine.regenerate(id))
-  ipcMain.handle('chat:compact', (_e, id: string, instructions?: string) =>
+  handle('images:get', (_e, id: string) => images.dataUrl(String(id)))
+  handle('chat:stop', (_e, id: string) => engine.stop(id))
+  handle('chat:regenerate', (_e, id: string) => engine.regenerate(id))
+  handle('chat:compact', (_e, id: string, instructions?: string) =>
     engine.compact(id, typeof instructions === 'string' ? instructions : undefined)
   )
-  ipcMain.handle('chat:rewind', (_e, id: string, messageId: string, mode: 'files' | 'both'): Promise<RewindResult> =>
+  handle('chat:rewind', (_e, id: string, messageId: string, mode: 'files' | 'both'): Promise<RewindResult> =>
     engine.rewind(id, messageId, mode === 'both' ? 'both' : 'files')
   )
-  ipcMain.handle('tool:answer', (_e, chatId: string, messageId: string, answer: QuestionAnswer | null) =>
+  handle('tool:answer', (_e, chatId: string, messageId: string, answer: QuestionAnswer | null) =>
     engine.respondToQuestion(chatId, messageId, answer)
   )
-  ipcMain.handle('tool:approval', (_e, chatId: string, messageId: string, decision: ApprovalDecision) =>
+  handle('tool:approval', (_e, chatId: string, messageId: string, decision: ApprovalDecision) =>
     engine.respondToApproval(chatId, messageId, decision)
   )
 
-  ipcMain.handle('settings:get', () => settings.get())
-  ipcMain.handle('settings:set', async (_e, patch: Partial<Settings>) => {
+  handle('settings:get', () => settings.get())
+  handle('settings:set', async (_e, patch: Partial<Settings>) => {
     const before = settings.get()
     const next = settings.set(patch)
     if (patch.toolsDir && resolveDir(patch.toolsDir) !== resolveDir(before.toolsDir)) await toolLoader.setDir(next.toolsDir)
@@ -359,24 +387,24 @@ function registerIpc(): void {
     }
     return next
   })
-  ipcMain.handle('claude:status', (_e, command: string) => claudeCodeStatus(String(command ?? '')))
-  ipcMain.handle('claude:usage', (_e, command: string, force?: boolean) => claudeCodeUsage(String(command ?? ''), !!force))
-  ipcMain.handle('models:list', (_e, connection: { baseUrl: string; apiKey: string }) => listModels(connection))
+  handle('claude:status', (_e, command: string) => claudeCodeStatus(String(command ?? '')))
+  handle('claude:usage', (_e, command: string, force?: boolean) => claudeCodeUsage(String(command ?? ''), !!force))
+  handle('models:list', (_e, connection: { baseUrl: string; apiKey: string }) => listModels(connection))
 
-  ipcMain.handle('tools:state', () => {
+  handle('tools:state', () => {
     // Folder tools plus whatever the connected MCP servers provide.
     const state = toolLoader.state()
     return { ...state, tools: [...state.tools, ...mcp.tools().map(({ run: _run, ...info }) => info)] }
   })
-  ipcMain.handle('tools:reload', () => toolLoader.reload())
-  ipcMain.handle('tools:restore-defaults', () => toolLoader.restoreDefaults())
+  handle('tools:reload', () => toolLoader.reload())
+  handle('tools:restore-defaults', () => toolLoader.restoreDefaults())
 
-  ipcMain.handle('mcp:state', () => mcpState())
-  ipcMain.handle('mcp:reconnect', (_e, name: string) => mcp.reconnect(name))
-  ipcMain.handle('mcp:sign-in', (_e, name: string) => mcp.signIn(name))
-  ipcMain.handle('mcp:cancel-sign-in', (_e, name: string) => mcp.cancelSignIn(name))
-  ipcMain.handle('mcp:sign-out', (_e, name: string) => mcp.signOut(name))
-  ipcMain.handle('mcp:save', (_e, name: string, config: McpServerConfig, previousName?: string) => {
+  handle('mcp:state', () => mcpState())
+  handle('mcp:reconnect', (_e, name: string) => mcp.reconnect(name))
+  handle('mcp:sign-in', (_e, name: string) => mcp.signIn(name))
+  handle('mcp:cancel-sign-in', (_e, name: string) => mcp.cancelSignIn(name))
+  handle('mcp:sign-out', (_e, name: string) => mcp.signOut(name))
+  handle('mcp:save', (_e, name: string, config: McpServerConfig, previousName?: string) => {
     // Move stored sign-ins with a renamed server, before the new config connects.
     const moved = !!previousName && mcpAuth.rename(previousName, name)
     try {
@@ -386,16 +414,16 @@ function registerIpc(): void {
       throw err
     }
   })
-  ipcMain.handle('mcp:remove', (_e, name: string) => {
+  handle('mcp:remove', (_e, name: string) => {
     mcpConfig.remove(name)
     mcpAuth.delete(name)
   })
-  ipcMain.handle('mcp:import', (_e, json: string) => mcpConfig.import(json))
+  handle('mcp:import', (_e, json: string) => mcpConfig.import(json))
 
-  ipcMain.handle('agents:state', () => agentStore.state())
-  ipcMain.handle('agents:memory-get', (_e, agentId: string) => memory.read(agentId))
-  ipcMain.handle('agents:memory-set', (_e, agentId: string, text: string) => memory.write(agentId, text))
-  ipcMain.handle('agents:save', (_e, agent: AgentDefinition, previousId?: string) => {
+  handle('agents:state', () => agentStore.state())
+  handle('agents:memory-get', (_e, agentId: string) => memory.read(agentId))
+  handle('agents:memory-set', (_e, agentId: string, text: string) => memory.write(agentId, text))
+  handle('agents:save', (_e, agent: AgentDefinition, previousId?: string) => {
     agentStore.save(agent, previousId)
     if (previousId && previousId !== agent.id) {
       memory.rename(previousId, agent.id)
@@ -412,7 +440,7 @@ function registerIpc(): void {
       send('chats:reload', null)
     }
   })
-  ipcMain.handle('agents:export', async (_e, id: string) => {
+  handle('agents:export', async (_e, id: string) => {
     const json = agentStore.exportJson(id)
     const result = await dialog.showSaveDialog(mainWindow!, {
       defaultPath: `${id}.json`,
@@ -422,8 +450,8 @@ function registerIpc(): void {
     fs.writeFileSync(result.filePath, json)
     return result.filePath
   })
-  ipcMain.handle('agents:import', () => importAgents())
-  ipcMain.handle('agents:delete', (_e, id: string) => {
+  handle('agents:import', () => importAgents())
+  handle('agents:delete', (_e, id: string) => {
     agentStore.delete(id)
     if (settings.get().defaultAgentId === id) {
       const next = agentStore.all()[0]
@@ -431,29 +459,33 @@ function registerIpc(): void {
     }
   })
 
-  ipcMain.handle('automations:state', () => automations.snapshot())
-  ipcMain.handle('automations:save', (_e, automation: AutomationDefinition, previousId?: string) =>
+  handle('automations:state', () => automations.snapshot())
+  handle('automations:save', (_e, automation: AutomationDefinition, previousId?: string) =>
     automations.save(automation, previousId)
   )
-  ipcMain.handle('automations:delete', (_e, id: string) => automations.delete(id))
-  ipcMain.handle('automations:run', async (_e, id: string) => {
+  handle('automations:delete', (_e, id: string) => automations.delete(id))
+  handle('automations:run', async (_e, id: string) => {
     await automations.run(id, undefined, 'manual')
   })
 
-  ipcMain.handle('update:state', () => updater.snapshot())
-  ipcMain.handle('update:check', () => updater.check())
-  ipcMain.handle('update:download', () => updater.download())
-  ipcMain.handle('update:install', () => installUpdate())
+  handle('update:state', () => updater.snapshot())
+  handle('update:check', () => updater.check())
+  handle('update:download', () => updater.download())
+  handle('update:install', () => installUpdate())
+
+  handle('web:state', () => web!.state())
+  handle('web:set', (_e, patch: Partial<WebAccess>) => web!.set(patch ?? {}))
+  handle('web:reset-token', () => web!.resetToken())
 
   ipcMain.on('menu:state', (_e, state: MenuState) => {
     if (state && typeof state.labels === 'object' && typeof state.context === 'object') appMenu?.setState(state)
   })
 
-  ipcMain.handle('shell:open-path', async (_e, target: string) => {
+  handle('shell:open-path', async (_e, target: string) => {
     const error = await shell.openPath(target)
     if (error) throw new Error(error)
   })
-  ipcMain.handle('dialog:pick-directory', async (_e, defaultPath?: string) => {
+  handle('dialog:pick-directory', async (_e, defaultPath?: string) => {
     const result = await dialog.showOpenDialog(mainWindow!, {
       properties: ['openDirectory', 'createDirectory'],
       defaultPath: defaultPath || settings.get().workspaceDir
@@ -575,13 +607,13 @@ app.whenReady().then(() => {
     send('browser:dock', info)
   }
   // The chat on screen: a docked browser belongs to one chat and is only shown while that chat is.
-  ipcMain.handle('browser:active-chat', (_e, id: string | null) => {
+  handle('browser:active-chat', (_e, id: string | null) => {
     const chat = id ? store.get(id) : undefined
     shared.activeChat = chat ? rootChat(chat).id : undefined
     ;(shared.onActiveChat as (() => void) | undefined)?.()
   })
   // An HTML file from a chat (a file the agent wrote, or a path in a message) opened in that chat's browser.
-  ipcMain.handle('browser:open-file', async (_e, chatId: string, target: string) => {
+  handle('browser:open-file', async (_e, chatId: string, target: string) => {
     const chat = store.get(chatId)
     if (!chat || typeof target !== 'string') throw new Error('Open the file from a chat')
     const root = rootChat(chat)
@@ -595,8 +627,8 @@ app.whenReady().then(() => {
     if (!open) throw new Error('The browser is not available')
     await open(root.id, root.title, file)
   })
-  ipcMain.handle('browser:dock-get', () => ({ open: browserDocked }))
-  ipcMain.handle('browser:dock-width', (_e, width: number) => {
+  handle('browser:dock-get', () => ({ open: browserDocked }))
+  handle('browser:dock-width', (_e, width: number) => {
     if (!Number.isFinite(width)) return
     settings.set({ browserDockWidth: Math.round(Math.max(320, Math.min(width, 4000))) })
     ;(shared.relayout as (() => void) | undefined)?.()
@@ -659,6 +691,8 @@ app.whenReady().then(() => {
   appMenu = createMenu()
   appMenu.build()
   registerIpc()
+  web = new WebServer({ file: path.join(userData, 'web-access.json'), root: path.join(__dirname, '../renderer'), invoke: invokeFromWeb })
+  void web.restart()
   createWindow(true)
 
   void toolLoader.setDir(settings.get().toolsDir)
@@ -685,6 +719,7 @@ app.on('before-quit', (event) => {
   mcpConfig?.close()
   agentStore?.close()
   automations?.close()
+  void web?.close()
   if (quitting || !mcp) return
   // Give MCP servers a moment to shut down so no child processes are left behind.
   quitting = true

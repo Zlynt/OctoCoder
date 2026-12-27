@@ -531,11 +531,18 @@ export const es: Dictionary = {
   "This week, all models": "Esta semana, todos los modelos",
   "Session {percent}%": "Sesión {percent}%",
   "Week {percent}%": "Semana {percent}%",
-  "Claude Code usage left: {summary}": "Uso restante de Claude Code: {summary}",
+  "Claude Code usage used: {summary}": "Uso consumido de Claude Code: {summary}",
   "Claude Code usage": "Uso de Claude Code",
-  "{percent}% left": "{percent}% restante",
+  "{percent}% used": "{percent}% usado",
   "Resets {when}": "Se restablece {when}",
   "Reading the usage…": "Leyendo el uso…",
   "Usage is not available.": "El uso no está disponible.",
-  "Refresh": "Actualizar"
+  "Refresh": "Actualizar",
+  "Web access": "Acceso web",
+  "Use OctoCoder from a web browser while the app is running. Anyone with the address below can do everything you can, including run commands.": "Usa OctoCoder desde un navegador mientras la aplicación está abierta. Quien tenga la dirección de abajo puede hacer todo lo que tú puedes, incluso ejecutar comandos.",
+  "Allow other devices on the network": "Permitir otros dispositivos de la red",
+  "The connection is not encrypted: only turn this on in a network you trust.": "La conexión no está cifrada: actívalo solo en una red de confianza.",
+  "Port": "Puerto",
+  "New token (signs out every browser)": "Nuevo token (cierra la sesión en todos los navegadores)",
+  "Message…": "Mensaje…"
 }

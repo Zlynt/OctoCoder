@@ -724,7 +724,25 @@ export interface RewindResult {
   draftImages?: ImageUpload[]
 }
 
+/** Using OctoCoder from a web browser (Settings → General). Only the desktop app can change it. */
+export interface WebAccess {
+  enabled: boolean
+  /** Also reachable from other devices on the network, not only this computer. */
+  lan: boolean
+  port: number
+}
+
+export interface WebAccessState extends WebAccess {
+  /** Addresses that sign in by themselves (they carry the token), while running. */
+  urls: string[]
+  error?: string
+}
+
 export interface OctoApi {
+  getWebAccess(): Promise<WebAccessState>
+  setWebAccess(patch: Partial<WebAccess>): Promise<WebAccessState>
+  /** A new token: browsers that are signed in are signed out. */
+  resetWebToken(): Promise<WebAccessState>
   platform: string
   listChats(): Promise<ChatMeta[]>
   getChat(id: string): Promise<Chat | null>

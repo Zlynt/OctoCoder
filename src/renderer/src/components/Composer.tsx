@@ -4,6 +4,7 @@ import { formatPercent, formatTokens, type SliceKey, type TokenStats } from '@sh
 import { Donut, DonutCenter, Legend } from '@/components/TokenPie'
 import { IMAGE_MIME_TYPES, MAX_IMAGES_PER_MESSAGE, PDF_MIME, THINKING_EFFORTS, type ImageUpload, type QueuedMessage, type SkillInfo, type ThinkingEffort } from '@shared/types'
 import { cn } from '@/lib/utils'
+import { isTouch } from '@/lib/screen'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -89,7 +90,7 @@ export function Composer({
     setAttachments(chatId ? (imageDrafts.current.get(chatId) ?? []) : [])
     setProblem('')
     setPicked([])
-    ref.current?.focus()
+    if (!isTouch()) ref.current?.focus() // on a phone that would pop up the keyboard
   }, [chatId])
 
   const loadSkills = () => {
@@ -223,7 +224,7 @@ export function Composer({
   }
 
   return (
-    <div className="mx-auto w-full max-w-3xl px-6 pb-5">
+    <div className="mx-auto w-full max-w-3xl px-6 pb-5 max-md:px-2 max-md:pb-2">
       {stats && stats.context > 0 && <TokenMeter stats={stats} onCompact={!running && onCompact ? () => onCompact('') : undefined} />}
       {dragging && (
         <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/70 backdrop-blur-[1px]">
@@ -349,7 +350,7 @@ export function Composer({
                 )}
                 <button
                   type="button"
-                  className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full border bg-background text-muted-foreground opacity-0 shadow-sm transition group-hover/thumb:opacity-100 hover:text-foreground focus-visible:opacity-100"
+                  className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full border bg-background text-muted-foreground opacity-0 shadow-sm transition group-hover/thumb:opacity-100 pointer-coarse:opacity-100 hover:text-foreground focus-visible:opacity-100"
                   title={t('Remove image')}
                   onClick={() => remove(a.key)}
                 >
@@ -359,7 +360,7 @@ export function Composer({
             ))}
           </div>
         )}
-        <div className="flex items-end gap-2 p-2">
+        <div className="flex items-end gap-2 p-2 max-md:flex-wrap">
           <Button
             size="icon"
             variant="ghost"
@@ -399,8 +400,8 @@ export function Composer({
             ref={ref}
             value={text}
             rows={1}
-            placeholder={running ? t('Queue a message…  (Enter to add it, sent when the current task is done)') : placeholder ?? t('Message {name}…  (Enter to send, Shift+Enter for a new line)', { name: 'OctoCoder' })}
-            className="max-h-60 min-h-10 min-w-32 flex-1 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
+            placeholder={isTouch() ? t('Message…') : running ? t('Queue a message…  (Enter to add it, sent when the current task is done)') : placeholder ?? t('Message {name}…  (Enter to send, Shift+Enter for a new line)', { name: 'OctoCoder' })}
+            className="max-h-60 min-h-10 min-w-32 flex-1 max-md:order-first max-md:basis-full resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
             onChange={(e) => update(e.target.value)}
             onPaste={(e) => {
               const files = [...e.clipboardData.files].filter((f) => imageTypeOf(f) || isPdf(f))
@@ -427,7 +428,8 @@ export function Composer({
                   return
                 }
               }
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              // A phone keyboard has no Shift+Enter: Enter is a new line there, and the button sends.
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !isTouch()) {
                 e.preventDefault()
                 submit()
               }

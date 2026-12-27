@@ -316,7 +316,7 @@ function ChatItem({
       )}
       <DropdownMenu>
         <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
-          <button className="rounded p-0.5 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-foreground data-[state=open]:opacity-100">
+          <button className="rounded p-0.5 text-muted-foreground opacity-0 group-hover:opacity-100 pointer-coarse:opacity-100 hover:text-foreground data-[state=open]:opacity-100">
             <MoreHorizontal className="size-4" />
           </button>
         </DropdownMenuTrigger>

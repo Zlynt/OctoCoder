@@ -531,11 +531,18 @@ export const uk: Dictionary = {
   "This week, all models": "Цей тиждень, усі моделі",
   "Session {percent}%": "Сесія {percent}%",
   "Week {percent}%": "Тиждень {percent}%",
-  "Claude Code usage left: {summary}": "Залишок ліміту Claude Code: {summary}",
+  "Claude Code usage used: {summary}": "Використано ліміту Claude Code: {summary}",
   "Claude Code usage": "Використання Claude Code",
-  "{percent}% left": "Залишилося {percent}%",
+  "{percent}% used": "Використано {percent}%",
   "Resets {when}": "Скидання: {when}",
   "Reading the usage…": "Читання даних про використання…",
   "Usage is not available.": "Дані про використання недоступні.",
-  "Refresh": "Оновити"
+  "Refresh": "Оновити",
+  "Web access": "Веб-доступ",
+  "Use OctoCoder from a web browser while the app is running. Anyone with the address below can do everything you can, including run commands.": "Користуйтеся OctoCoder з браузера, поки застосунок запущено. Кожен, хто має адресу нижче, може робити все те саме, що й ви, зокрема виконувати команди.",
+  "Allow other devices on the network": "Дозволити інші пристрої в мережі",
+  "The connection is not encrypted: only turn this on in a network you trust.": "З’єднання не зашифроване: вмикайте лише в мережі, якій довіряєте.",
+  "Port": "Порт",
+  "New token (signs out every browser)": "Новий токен (вихід у всіх браузерах)",
+  "Message…": "Повідомлення…"
 }

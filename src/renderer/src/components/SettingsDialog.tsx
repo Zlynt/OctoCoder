@@ -7,6 +7,7 @@ import { ModelLimits } from '@/components/ModelLimits'
 import { ServersPanel } from '@/components/ServersPanel'
 import { finalizeServers } from '@/lib/servers'
 import { UpdateSettings } from '@/components/Updates'
+import { WebAccessSettings } from '@/components/WebAccessSettings'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -79,14 +80,14 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[88vh] flex-col sm:max-w-2xl">
+      <DialogContent className="flex max-h-[88dvh] flex-col max-sm:p-4 sm:max-w-2xl [&>*]:min-w-0">
         <DialogHeader>
           <DialogTitle>{t('Settings')}</DialogTitle>
           <DialogDescription>{t('Model servers, tools and MCP servers.')}</DialogDescription>
         </DialogHeader>
 
-        <Tabs value={tab} onValueChange={(v) => onTabChange(v as SettingsTab)} className="min-h-0 flex-1">
-          <TabsList>
+        <Tabs value={tab} onValueChange={(v) => onTabChange(v as SettingsTab)} className="min-h-0 min-w-0 flex-1">
+          <TabsList className="max-w-full justify-start overflow-x-auto">
             <TabsTrigger value="general">{t('General')}</TabsTrigger>
             <TabsTrigger value="servers">{t('Servers')}</TabsTrigger>
             <TabsTrigger value="tools">{t('Tools')}</TabsTrigger>
@@ -96,7 +97,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
 
           <div className="-mx-1 mt-2 min-h-0 flex-1 overflow-y-auto px-1 pb-1">
             <TabsContent value="general" className="space-y-6">
-              <section className="grid gap-4 sm:grid-cols-2">
+              <section className="grid gap-4 max-sm:grid-cols-[minmax(0,1fr)] sm:grid-cols-2">
                 <Field label={t('Language')} className="sm:col-span-2">
                   <Select value={choice} onValueChange={(v) => setChoice(v as LangChoice)}>
                     <SelectTrigger className="w-full">
@@ -242,6 +243,7 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
                 </div>
               </section>
 
+              {window.octo.platform !== 'web' && <WebAccessSettings />}
             </TabsContent>
 
             <TabsContent value="servers">

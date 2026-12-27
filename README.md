@@ -395,6 +395,20 @@ one-off task details are discouraged in the prompt. Turn it off per agent with `
 the same `remember` and `forget` tools (bridged in), so one memory follows an agent whichever harness it runs on; they
 are told to keep notes here rather than in Claude Code's own per-folder memory.
 
+## Web access
+
+Turn on **Web access** in Settings → General to use OctoCoder from a web browser while the desktop app
+is running. It is the same app and the same chats: open the address shown there.
+
+- It is off by default and listens on this computer only. **Allow other devices on the network** opens it
+  to your network; the connection is plain HTTP, so use it only on a network you trust, or put it behind a
+  VPN or an HTTPS proxy.
+- The address carries a secret token. Whoever has it can do everything you can, including run commands.
+  **New token** signs every browser out.
+- Only in the desktop app: the agent's browser window, opening HTML pages, opening folders, MCP sign-in,
+  installing updates and the web access settings.
+- It serves the built UI: with `npm run dev`, run `npm run build` first.
+
 ## Automations
 
 On the **Automations** page, an automation sends a prompt to an agent when its trigger fires:
