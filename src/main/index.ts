@@ -12,6 +12,7 @@ import { DEFAULT_BUDGET } from './loopGuard'
 import { ChatStore, SettingsStore } from './store'
 import { listModels } from './llm'
 import { claudeCodeStatus } from './claudeCode'
+import { claudeCodeUsage } from './claudeUsage'
 import { expandHome, type Tool } from './tools'
 import { McpManager } from './mcp'
 import { McpConfigStore } from './mcpConfig'
@@ -359,6 +360,7 @@ function registerIpc(): void {
     return next
   })
   ipcMain.handle('claude:status', (_e, command: string) => claudeCodeStatus(String(command ?? '')))
+  ipcMain.handle('claude:usage', (_e, command: string, force?: boolean) => claudeCodeUsage(String(command ?? ''), !!force))
   ipcMain.handle('models:list', (_e, connection: { baseUrl: string; apiKey: string }) => listModels(connection))
 
   ipcMain.handle('tools:state', () => {

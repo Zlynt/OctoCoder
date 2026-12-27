@@ -3,6 +3,7 @@ import { AlertCircle, Archive, Bot, CornerUpLeft, BookOpen, Info, PanelLeftClose
 import { CLAUDE_MODELS, agentHarness, defaultHarness, resolveServer, type AgentDefinition, type AgentHarness, ApprovalDecision, type Chat, type ImageUpload, McpState, QuestionAnswer, Settings } from '@shared/types'
 import { AgentsView } from '@/components/AgentsView'
 import { AutomationsView } from '@/components/AutomationsView'
+import { ClaudeUsageIndicator } from '@/components/ClaudeUsageIndicator'
 import { Composer } from '@/components/Composer'
 import { KnowledgeDialog } from '@/components/KnowledgeDialog'
 import { MessageList } from '@/components/Messages'
@@ -334,6 +335,9 @@ export default function App() {
               <h1 className="text-sm font-medium">{view === 'agents' ? t('Agents') : t('Automations')}</h1>
             )}
             <McpIndicator status={mcpState?.status ?? []} onClick={() => openSettings('mcp')} />
+            {view === 'chat' && settings && (active?.harness ?? agentHarness(agent, settings)) === 'claude-code' && (
+              <ClaudeUsageIndicator path={settings.claudePath} running={store.running} />
+            )}
             {view === 'chat' && active && agent?.knowledge !== false && (
               <button
                 onClick={() => setKnowledgeOpen(true)}

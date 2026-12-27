@@ -525,5 +525,17 @@ export const uk: Dictionary = {
   "Add to queue": "Додати в чергу",
   "Wait for the current task to finish before compacting.": "Дочекайтеся завершення поточного завдання, перш ніж стискати.",
   "Queue a message…  (Enter to add it, sent when the current task is done)": "Додайте повідомлення в чергу…  (Enter, щоб додати; буде надіслано після поточного завдання)",
-  "Scroll to bottom": "Прокрутити донизу"
+  "Scroll to bottom": "Прокрутити донизу",
+  "Current session": "Поточна сесія",
+  "This week, {model}": "Цей тиждень, {model}",
+  "This week, all models": "Цей тиждень, усі моделі",
+  "Session {percent}%": "Сесія {percent}%",
+  "Week {percent}%": "Тиждень {percent}%",
+  "Claude Code usage left: {summary}": "Залишок ліміту Claude Code: {summary}",
+  "Claude Code usage": "Використання Claude Code",
+  "{percent}% left": "Залишилося {percent}%",
+  "Resets {when}": "Скидання: {when}",
+  "Reading the usage…": "Читання даних про використання…",
+  "Usage is not available.": "Дані про використання недоступні.",
+  "Refresh": "Оновити"
 }

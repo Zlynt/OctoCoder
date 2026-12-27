@@ -381,6 +381,23 @@ export interface ClaudeCodeStatus {
   error?: string
 }
 
+/** One limit of the Claude Code plan. */
+export interface ClaudeUsageWindow {
+  kind: 'session' | 'week'
+  /** Set on a weekly limit that counts one model only. */
+  model?: string
+  /** Percent used, 0 to 100. */
+  used: number
+  /** When it starts over, as the CLI words it. */
+  resets?: string
+}
+
+export interface ClaudeUsage {
+  windows: ClaudeUsageWindow[]
+  /** Why there are no numbers. */
+  error?: string
+}
+
 /** A server by id; an unknown or missing id means the default server (or the first one). */
 export function resolveServer(settings: Pick<Settings, 'servers' | 'defaultServerId'>, id?: string): ModelServer | undefined {
   const servers = settings.servers ?? []
@@ -751,6 +768,8 @@ export interface OctoApi {
   listModels(connection: { baseUrl: string; apiKey: string }): Promise<string[]>
   /** Runs `<path> --version` (empty path: "claude" from PATH). */
   claudeCodeStatus(path: string): Promise<ClaudeCodeStatus>
+  /** What is used of the Claude Code plan; a recent reading is reused unless `force`. */
+  claudeCodeUsage(path: string, force?: boolean): Promise<ClaudeUsage>
   getToolsState(): Promise<ToolsState>
   reloadTools(): Promise<void>
   restoreDefaultTools(): Promise<void>

@@ -525,5 +525,17 @@ export const es: Dictionary = {
   "Add to queue": "Añadir a la cola",
   "Wait for the current task to finish before compacting.": "Espera a que termine la tarea actual antes de compactar.",
   "Queue a message…  (Enter to add it, sent when the current task is done)": "Pon un mensaje en cola…  (Enter para añadirlo, se envía cuando termine la tarea actual)",
-  "Scroll to bottom": "Ir al final"
+  "Scroll to bottom": "Ir al final",
+  "Current session": "Sesión actual",
+  "This week, {model}": "Esta semana, {model}",
+  "This week, all models": "Esta semana, todos los modelos",
+  "Session {percent}%": "Sesión {percent}%",
+  "Week {percent}%": "Semana {percent}%",
+  "Claude Code usage left: {summary}": "Uso restante de Claude Code: {summary}",
+  "Claude Code usage": "Uso de Claude Code",
+  "{percent}% left": "{percent}% restante",
+  "Resets {when}": "Se restablece {when}",
+  "Reading the usage…": "Leyendo el uso…",
+  "Usage is not available.": "El uso no está disponible.",
+  "Refresh": "Actualizar"
 }
