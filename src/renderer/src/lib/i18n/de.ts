@@ -546,5 +546,12 @@ export const de: Dictionary = {
   "New token (signs out every browser)": "Neues Token (meldet alle Browser ab)",
   "Message…": "Nachricht…",
   "Continue after the Claude Code usage limit resets": "Nach Zurücksetzen des Claude-Code-Limits fortfahren",
-  "When the limit is reached, wait for it to reset and carry on where the agent left off, without asking. The app must stay open.": "Ist das Limit erreicht, auf das Zurücksetzen warten und ohne Nachfrage dort weitermachen, wo der Agent aufgehört hat. Die App muss geöffnet bleiben."
+  "When the limit is reached, wait for it to reset and carry on where the agent left off, without asking. The app must stay open.": "Ist das Limit erreicht, auf das Zurücksetzen warten und ohne Nachfrage dort weitermachen, wo der Agent aufgehört hat. Die App muss geöffnet bleiben.",
+  "Installed": "Installiert",
+  "Not installed": "Nicht installiert",
+  "Check again": "Erneut prüfen",
+  "Supported": "Unterstützt",
+  "Added by hand": "Von Hand hinzugefügt",
+  "Language servers give agents code intelligence (the lsp tool). A language server may run code from the project it analyzes, so turn it off for folders you do not trust.": "Sprachserver geben Agenten Codeverständnis (das Werkzeug lsp). Ein Sprachserver kann Code aus dem analysierten Projekt ausführen; schalten Sie ihn daher für Ordner aus, denen Sie nicht vertrauen.",
+  "Add other language servers to this file, then check again. For example:": "Fügen Sie weitere Sprachserver zu dieser Datei hinzu und prüfen Sie erneut. Zum Beispiel:"
 }

@@ -110,6 +110,8 @@ interface EngineDeps {
   setSettings: (patch: Partial<Settings>) => Settings
   /** Folder tools plus MCP tools; MCP tools come and go as servers connect. */
   getTools: () => Tool[]
+  /** The language server's errors for a file that was just changed, or '' (see lsp.ts). */
+  errorsAfterEdit?: (file: string, workspaceDir: string, signal: AbortSignal) => Promise<string>
   emit: (event: ChatEvent) => void
   onRunEnd?: (chat: Chat, error?: string) => void
   onApprovalNeeded?: (chat: Chat, tool: ToolMessage) => void
@@ -1688,6 +1690,11 @@ export class ChatEngine {
         outcome.loop === 'ok'
           ? ''
           : `\n\n[OctoCoder: this exact call has returned this exact result several times. Do not repeat it. Try something different, or answer with what you have.]`
+      // After an edit, say what it broke. Agents without the lsp tool (or with it off) are left alone.
+      if (tool.backsUp && typeof args.path === 'string' && this.appTools(agent).some((t) => t.name === 'lsp')) {
+        const errors = (await this.deps.errorsAfterEdit?.(ctx.resolvePath(args.path), workspaceDir, signal)) ?? ''
+        if (errors) text += `\n\n${errors}`
+      }
       return finish('done', text + repeat)
     } catch (err) {
       if (signal.aborted) return finish('cancelled', 'Cancelled by the user.')

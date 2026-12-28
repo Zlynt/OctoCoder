@@ -18,6 +18,7 @@ import { McpManager } from './mcp'
 import { McpConfigStore } from './mcpConfig'
 import { McpAuthStore } from './mcpAuth'
 import { ToolLoader } from './toolLoader'
+import { LspManager } from './lsp'
 import { AgentStore } from './agentStore'
 import { AutomationManager } from './automations'
 import { loadShellPath } from './shellPath'
@@ -135,7 +136,9 @@ async function invokeFromWeb(channel: string, args: unknown[]): Promise<unknown>
   return listener(undefined, ...args)
 }
 
-const allTools = (): Tool[] => [...toolLoader.tools(), ...mcp.tools()]
+const lsp = new LspManager(path.join(octoDir, 'lsp.json'), loadShellPath)
+const lspTool = lsp.tool()
+const allTools = (): Tool[] => [...toolLoader.tools(), lspTool, ...mcp.tools()]
 const resolveDir = (dir: string) => path.resolve(dir.replace(/^~(?=$|\/)/, os.homedir()))
 
 const SPLASH_MS = 5000
@@ -395,10 +398,17 @@ function registerIpc(): void {
   handle('tools:state', () => {
     // Folder tools plus whatever the connected MCP servers provide.
     const state = toolLoader.state()
-    return { ...state, tools: [...state.tools, ...mcp.tools().map(({ run: _run, ...info }) => info)] }
+    return { ...state, tools: [...state.tools, ...[lspTool, ...mcp.tools()].map(({ run: _run, ...info }) => info)] }
   })
   handle('tools:reload', () => toolLoader.reload())
   handle('tools:restore-defaults', () => toolLoader.restoreDefaults())
+
+  handle('lsp:state', () => lsp.state())
+  handle('lsp:set-enabled', (_e, id: string, enabled: boolean) => lsp.setEnabled(String(id), !!enabled))
+  handle('lsp:open-config', async () => {
+    const error = await shell.openPath(await lsp.ensureConfigFile())
+    if (error) throw new Error(error)
+  })
 
   handle('mcp:state', () => mcpState())
   handle('mcp:reconnect', (_e, name: string) => mcp.reconnect(name))
@@ -660,6 +670,7 @@ app.whenReady().then(() => {
     getSettings: () => settings.get(),
     setSettings: (patch) => settings.set(patch),
     getTools: allTools,
+    errorsAfterEdit: (file, workspaceDir, signal) => lsp.errorsAfterEdit(file, workspaceDir, signal),
     emit,
     onRunEnd: (chat, error) => {
       if (!chat.automationId || chat.parentId) return
@@ -717,6 +728,7 @@ app.on('before-quit', (event) => {
   engine?.stopAll()
   store?.flush()
   toolLoader?.close()
+  lsp.close()
   mcpConfig?.close()
   agentStore?.close()
   automations?.close()

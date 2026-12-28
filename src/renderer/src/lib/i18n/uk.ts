@@ -546,5 +546,12 @@ export const uk: Dictionary = {
   "New token (signs out every browser)": "Новий токен (вихід у всіх браузерах)",
   "Message…": "Повідомлення…",
   "Continue after the Claude Code usage limit resets": "Продовжувати після скидання ліміту Claude Code",
-  "When the limit is reached, wait for it to reset and carry on where the agent left off, without asking. The app must stay open.": "Коли ліміт вичерпано, дочекатися його скидання й без запитань продовжити з того місця, де зупинився агент. Застосунок має залишатися відкритим."
+  "When the limit is reached, wait for it to reset and carry on where the agent left off, without asking. The app must stay open.": "Коли ліміт вичерпано, дочекатися його скидання й без запитань продовжити з того місця, де зупинився агент. Застосунок має залишатися відкритим.",
+  "Installed": "Встановлено",
+  "Not installed": "Не встановлено",
+  "Check again": "Перевірити знову",
+  "Supported": "Підтримувані",
+  "Added by hand": "Додані вручну",
+  "Language servers give agents code intelligence (the lsp tool). A language server may run code from the project it analyzes, so turn it off for folders you do not trust.": "Мовні сервери дають агентам розуміння коду (інструмент lsp). Мовний сервер може виконувати код із проєкту, який аналізує, тому вимикайте його для папок, яким не довіряєте.",
+  "Add other language servers to this file, then check again. For example:": "Додайте інші мовні сервери до цього файлу й перевірте знову. Наприклад:"
 }

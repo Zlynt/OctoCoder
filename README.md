@@ -530,6 +530,36 @@ export default {
 
 The default tool sources live in [resources/default-tools/](resources/default-tools/).
 
+### Language servers (LSP)
+
+The built-in `lsp` tool gives agents code intelligence: go to definition, find references, show a type,
+list or search symbols, and list a file's errors. After `edit_file` or `write_file`, the file's errors are
+added to the result. It works for OpenAI-compatible and Claude Code agents. Turn it off in Settings → Tools,
+and add `lsp` to the `tools` list of an agent that has one.
+
+**Settings → LSP** lists the supported servers, with a switch for each and whether it is installed. A server is
+used when its command is on your `PATH`.
+
+| Supported | Command | Install |
+|---|---|---|
+| TypeScript, JavaScript | `tsc` (TypeScript 7 or later) | `npm install -g typescript` |
+| Python | `pyright-langserver` | `npm install -g pyright` |
+| C# (needs the .NET SDK) | `csharp-ls` | `dotnet tool install --global csharp-ls --version 0.28.0` |
+
+Next.js projects use the TypeScript server. For C#, `~/.dotnet/tools` must be on your `PATH`.
+
+Add other servers by hand to `~/.octocoder/lsp.json` (**Settings → LSP → Open**):
+
+```json
+{
+  "go": { "command": "gopls", "extensions": { ".go": "go" }, "roots": ["go.work", "go.mod"] },
+  "lua": { "command": "lua-language-server", "extensions": { ".lua": "lua" }, "roots": [".luarc.json"] }
+}
+```
+
+A language server may run code from the project it analyzes (build scripts, plugins, the project's own
+TypeScript), even though the tool runs without asking. Turn it off before working in folders you do not trust.
+
 ## MCP servers
 
 MCP server configs are `.json` files in the **MCP config folder** (Settings → General; default

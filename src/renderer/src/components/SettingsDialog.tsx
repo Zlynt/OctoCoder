@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { AlertTriangle, FolderOpen, RefreshCw, RotateCcw } from 'lucide-react'
 import type { AgentDefinition, McpState, Settings, ToolInfo } from '@shared/types'
 import { McpPanel } from '@/components/McpPanel'
+import { LspPanel } from '@/components/LspPanel'
 import { BudgetFields } from '@/components/BudgetFields'
 import { ModelLimits } from '@/components/ModelLimits'
 import { ServersPanel } from '@/components/ServersPanel'
@@ -25,7 +26,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cleanIpcError, parseMcpToolName, useToolsState } from '@/lib/mcp'
 import { LANGUAGES, useI18n, type LangChoice } from '@/lib/i18n'
 
-export type SettingsTab = 'general' | 'servers' | 'tools' | 'mcp' | 'updates'
+export type SettingsTab = 'general' | 'servers' | 'tools' | 'mcp' | 'lsp' | 'updates'
 
 interface Props {
   open: boolean
@@ -87,11 +88,12 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
         </DialogHeader>
 
         <Tabs value={tab} onValueChange={(v) => onTabChange(v as SettingsTab)} className="min-h-0 min-w-0 flex-1">
-          <TabsList className="max-w-full justify-start overflow-x-auto">
+          <TabsList className="max-w-full shrink-0 justify-start overflow-x-auto overflow-y-hidden">
             <TabsTrigger value="general">{t('General')}</TabsTrigger>
             <TabsTrigger value="servers">{t('Servers')}</TabsTrigger>
             <TabsTrigger value="tools">{t('Tools')}</TabsTrigger>
             <TabsTrigger value="mcp">{t('MCP servers')}</TabsTrigger>
+            <TabsTrigger value="lsp">LSP</TabsTrigger>
             <TabsTrigger value="updates">{t('Updates')}</TabsTrigger>
           </TabsList>
 
@@ -346,6 +348,10 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
                   })}
                 </div>
               ))}
+            </TabsContent>
+
+            <TabsContent value="lsp">
+              <LspPanel />
             </TabsContent>
 
             <TabsContent value="updates">

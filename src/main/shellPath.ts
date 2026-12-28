@@ -3,6 +3,7 @@
 // are not found. Ask the user's login shell for its PATH once and adopt it.
 
 import { execFile } from 'node:child_process'
+import { expandHome } from './tools'
 
 let pending: Promise<void> | null = null
 
@@ -19,7 +20,8 @@ export function loadShellPath(): Promise<void> {
         const match = !err && new RegExp(`${marker}(.*)${marker}`).exec(stdout)
         if (match && match[1]) {
           const merged = new Set([...match[1].split(':'), ...(process.env.PATH ?? '').split(':')])
-          process.env.PATH = [...merged].filter(Boolean).join(':')
+          // macOS adds a literal "~/.dotnet/tools": shells expand it, but starting a program does not.
+          process.env.PATH = [...merged].filter(Boolean).map(expandHome).join(':')
         }
         resolve()
       }

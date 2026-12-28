@@ -571,6 +571,24 @@ export interface AutomationsState {
   webhookError?: string
 }
 
+export interface LspState {
+  /** The lsp.json that configures the language servers. */
+  file: string
+  servers: Array<{
+    id: string
+    label: string
+    command: string
+    extensions: string[]
+    install?: string
+    /** Built into OctoCoder; the others were added to lsp.json by the user. */
+    supported: boolean
+    enabled: boolean
+    installed: boolean
+  }>
+  /** Why lsp.json could not be read. */
+  error?: string
+}
+
 export interface ToolInfo {
   name: string
   description: string
@@ -794,6 +812,11 @@ export interface OctoApi {
   reloadTools(): Promise<void>
   restoreDefaultTools(): Promise<void>
   onToolsState(listener: (state: ToolsState) => void): () => void
+  getLspState(): Promise<LspState>
+  /** Turns a supported language server on or off. */
+  setLspEnabled(id: string, enabled: boolean): Promise<LspState>
+  /** Opens lsp.json (created if missing), where other language servers are added. */
+  openLspConfig(): Promise<void>
   getMcpState(): Promise<McpState>
   reconnectMcp(name: string): Promise<void>
   /** Opens the browser to sign in to an OAuth server; resolves once signed in and reconnecting. */
