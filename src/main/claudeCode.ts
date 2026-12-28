@@ -39,6 +39,8 @@ export interface ClaudeEvent {
   session_id?: string
   is_error?: boolean
   result?: string
+  /** On "rate_limit_event": where the plan's limit stands. */
+  rate_limit_info?: { status?: 'allowed' | 'allowed_warning' | 'rejected'; resetsAt?: number }
   event?: {
     type: string
     message?: { id?: string }

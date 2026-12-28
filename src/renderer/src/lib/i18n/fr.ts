@@ -544,5 +544,7 @@ export const fr: Dictionary = {
   "The connection is not encrypted: only turn this on in a network you trust.": "La connexion n’est pas chiffrée : activez ceci uniquement sur un réseau de confiance.",
   "Port": "Port",
   "New token (signs out every browser)": "Nouveau jeton (déconnecte tous les navigateurs)",
-  "Message…": "Message…"
+  "Message…": "Message…",
+  "Continue after the Claude Code usage limit resets": "Continuer après la réinitialisation de la limite de Claude Code",
+  "When the limit is reached, wait for it to reset and carry on where the agent left off, without asking. The app must stay open.": "Quand la limite est atteinte, attendre sa réinitialisation et reprendre là où l’agent s’est arrêté, sans demander. L’application doit rester ouverte."
 }

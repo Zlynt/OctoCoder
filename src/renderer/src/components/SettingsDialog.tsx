@@ -254,6 +254,15 @@ export function SettingsDialog({ open, onOpenChange, tab, onTabChange, settings,
                 claudePath={draft.claudePath}
                 onClaudePathChange={(v) => set('claudePath', v)}
               />
+              <div className="mt-3 flex items-center justify-between gap-4 rounded-lg border px-3 py-2">
+                <div>
+                  <Label>{t('Continue after the Claude Code usage limit resets')}</Label>
+                  <p className="text-xs text-muted-foreground">
+                    {t('When the limit is reached, wait for it to reset and carry on where the agent left off, without asking. The app must stay open.')}
+                  </p>
+                </div>
+                <Switch checked={draft.claudeAutoContinue} onCheckedChange={(v) => set('claudeAutoContinue', v)} />
+              </div>
             </TabsContent>
 
             <TabsContent value="tools" className="space-y-4">

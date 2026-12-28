@@ -81,6 +81,7 @@ const DEFAULT_SETTINGS: Settings = {
   defaultAgentId: 'octocoder',
   webhookPort: 4777,
   claudePath: '',
+  claudeAutoContinue: false,
   autoUpdate: true,
   setupComplete: false
 }

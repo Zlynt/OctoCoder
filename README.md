@@ -309,6 +309,8 @@ Servers → Claude Code if `claude` isn't on your PATH.
   for any other agent. In `plan` mode only read-only tools are offered; `bypassPermissions` never asks.
 - For Claude Code's own tools, set `permissionMode` (`default`, `acceptEdits` (default), `plan` or
   `bypassPermissions`) to control what it may do unattended.
+- **Usage limit:** with *Continue after the Claude Code usage limit resets* (Settings → Servers), a run that hits
+  the limit waits for the reset and then carries on in the same session. Stop gives up. The app must stay open.
 - `model` is passed to Claude Code (empty = its default); `temperature` and the budget are ignored.
   The agent's prompt is appended to Claude Code's system prompt. Chat titles use the first message.
 

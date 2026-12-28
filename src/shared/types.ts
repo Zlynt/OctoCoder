@@ -355,6 +355,8 @@ export interface Settings {
   webhookPort: number
   /** Path to the Claude Code CLI; "claude" (from PATH) when empty. */
   claudePath: string
+  /** When Claude Code reaches its usage limit, wait for the reset and go on by itself. */
+  claudeAutoContinue: boolean
   /** Check for new versions every few hours and download them; they install when the app quits or restarts. */
   autoUpdate: boolean
   /** The welcome screen's setup has been finished or skipped. */

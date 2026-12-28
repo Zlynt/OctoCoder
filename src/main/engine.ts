@@ -49,6 +49,7 @@ import type {
 import { DEFAULT_QUESTION_TIMEOUT, MAX_IMAGES_PER_MESSAGE, PDF_MIME, THINKING_EFFORTS, agentHarness, resolveServer, type AgentHarness, type DocumentRef, type ModelServer, type UserMessage } from '@shared/types'
 import { DocumentStore, documentsNote } from './documents'
 import { copyFiles, fileArgs } from './delegatedFiles'
+import { claudeFailure, retryTime, UsageLimitError, waitUntil } from './claudeLimit'
 
 type Decision = ApprovalDecision | 'cancel'
 
@@ -81,6 +82,8 @@ const CLAUDE_BUILTIN_SUBAGENTS = ['Task', 'Agent']
 const CLAUDE_BUILTIN_TOOLS = ['Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'TodoWrite', ...CLAUDE_BUILTIN_SUBAGENTS]
 /** An MCP tool call may take this long (a delegated agent can work for a while). */
 const DELEGATION_TIMEOUT_MS = 60 * 60_000
+/** A delegated agent may also wait out a weekly usage limit. */
+const LIMIT_WAIT_TIMEOUT_MS = 8 * 24 * 60 * 60_000
 
 /** What happened to one tool call, for the loop's bookkeeping. */
 interface CallOutcome {
@@ -850,10 +853,33 @@ export class ChatEngine {
     return controller.signal.aborted ? 'Stopped by the user' : error
   }
 
+  /**
+   * Claude Code turns, waiting out the usage limit when the setting says so: the chat stays working (Stop
+   * gives up, new messages queue) and, once the limit is over, the session is asked to go on.
+   */
+  private async loopClaudeCodeThroughLimits(chat: Chat, agent: AgentDefinition, signal: AbortSignal): Promise<void> {
+    for (;;) {
+      try {
+        return await this.loopClaudeCode(chat, agent, signal)
+      } catch (err) {
+        if (!(err instanceof UsageLimitError) || !this.deps.getSettings().claudeAutoContinue) throw err
+        const at = retryTime(err)
+        this.notice(
+          chat,
+          'warning',
+          `Claude Code reached its usage limit. OctoCoder will continue ${err.resetsAt ? 'when it resets' : 'by trying again'}, on ${new Date(at).toLocaleString()}. Press Stop to give up. Keep the app open.`
+        )
+        await waitUntil(at, signal)
+        if (signal.aborted) return
+        this.push(chat, { id: uid(), role: 'user', content: 'Continue from where you left off.', createdAt: Date.now() })
+      }
+    }
+  }
+
   private async loop(chat: Chat, signal: AbortSignal): Promise<void> {
     const settings = this.deps.getSettings()
     const agent = this.agentFor(chat)
-    if (this.harnessFor(chat, agent) === 'claude-code') return this.loopClaudeCode(chat, agent, signal)
+    if (this.harnessFor(chat, agent) === 'claude-code') return this.loopClaudeCodeThroughLimits(chat, agent, signal)
 
     const guard = new RunGuard(resolveBudget(settings.budget, agent.budget))
     this.guards.set(chat.id, guard)
@@ -1231,6 +1257,9 @@ export class ChatEngine {
     const toolMsgs = new Map<string, ToolMessage>() // tool_use id -> our tool message
     let current: AssistantMessage | undefined
     let failure: string | undefined
+    let resultText = ''
+    /** Set while the plan refuses requests. */
+    let rejected: { resetsAt?: number } | undefined
 
     const open = (apiId: string): AssistantMessage => {
       let m = byApiId.get(apiId)
@@ -1463,7 +1492,7 @@ export class ChatEngine {
         permissionMcpConfig: permission.mcpConfig,
         // Claude Code's own sub-agents would bypass the chats, limits and rules above: use ours instead.
         disallowedTools: delegates.length ? CLAUDE_BUILTIN_SUBAGENTS : undefined,
-        toolTimeoutMs: delegates.length || bridged.size ? DELEGATION_TIMEOUT_MS : undefined,
+        toolTimeoutMs: delegates.length || bridged.size ? (settings.claudeAutoContinue ? LIMIT_WAIT_TIMEOUT_MS : DELEGATION_TIMEOUT_MS) : undefined,
         effort: chat.effort ?? agent.effort,
         sessionId: chat.claudeSessionId,
         signal
@@ -1513,7 +1542,10 @@ export class ChatEngine {
             tm.content = truncate(blockText(b.content) || (tm.images?.length ? `[${tm.images.length} image${tm.images.length === 1 ? '' : 's'}]` : '(no output)'))
             this.changed(chat, tm)
           }
+        } else if (ev.type === 'rate_limit_event') {
+          rejected = ev.rate_limit_info?.status === 'rejected' ? ev.rate_limit_info : undefined
         } else if (ev.type === 'result' && ev.is_error) {
+          resultText = ev.result ?? ''
           failure = ev.result || 'Claude Code reported an error'
         }
       }
@@ -1543,7 +1575,7 @@ export class ChatEngine {
           createdAt: Date.now()
         })
       }
-      throw new Error(failure)
+      throw claudeFailure(resultText || failure, resultText, rejected)
     }
     settle('done')
   }

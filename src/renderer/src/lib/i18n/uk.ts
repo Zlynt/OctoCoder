@@ -544,5 +544,7 @@ export const uk: Dictionary = {
   "The connection is not encrypted: only turn this on in a network you trust.": "З’єднання не зашифроване: вмикайте лише в мережі, якій довіряєте.",
   "Port": "Порт",
   "New token (signs out every browser)": "Новий токен (вихід у всіх браузерах)",
-  "Message…": "Повідомлення…"
+  "Message…": "Повідомлення…",
+  "Continue after the Claude Code usage limit resets": "Продовжувати після скидання ліміту Claude Code",
+  "When the limit is reached, wait for it to reset and carry on where the agent left off, without asking. The app must stay open.": "Коли ліміт вичерпано, дочекатися його скидання й без запитань продовжити з того місця, де зупинився агент. Застосунок має залишатися відкритим."
 }
