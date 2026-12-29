@@ -4,6 +4,7 @@
 // Each chat is answered by an agent (its prompt, model, workspace and allowed tools). Agents can
 // delegate to other agents through `agent__<id>` tools; a delegated task runs in its own child chat.
 
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -18,6 +19,7 @@ import { addNode, addToGraph, emptyKnowledge, formatKnowledge, listNodes, nodeDe
 import { parseToolArgs, resolveTool, validateArgs } from './toolArgs'
 import { PERMISSION_SERVER_NAME, registerPermissionHandler, type ExtraTools, type PermissionDecision, type PermissionRequest } from './permissionServer'
 import { blockImages, blockText, streamClaudeCode, type ClaudeBlock } from './claudeCode'
+import { CodexClient, codexPolicy, limitReset, type CodexFileChange, type CodexItem, type CodexRateLimits } from './codex'
 import { expandHome, resolvePath, splitToolOutput, toOpenAI, toolPermission, truncate, type Tool, type ToolContext } from './tools'
 import { ChatStore, DEFAULT_TITLE, uid } from './store'
 import { deferTools } from './toolSearch'
@@ -46,7 +48,7 @@ import type {
   UserQuestion
 } from '@shared/types'
 
-import { DEFAULT_QUESTION_TIMEOUT, MAX_IMAGES_PER_MESSAGE, PDF_MIME, THINKING_EFFORTS, agentHarness, resolveServer, type AgentHarness, type DocumentRef, type ModelServer, type UserMessage } from '@shared/types'
+import { CLI_NAMES, DEFAULT_QUESTION_TIMEOUT, MAX_IMAGES_PER_MESSAGE, PDF_MIME, THINKING_EFFORTS, agentHarness, resolveServer, type AgentHarness, type DocumentRef, type ModelServer, type UserMessage } from '@shared/types'
 import { DocumentStore, documentsNote } from './documents'
 import { copyFiles, fileArgs } from './delegatedFiles'
 import { claudeFailure, retryTime, UsageLimitError, waitUntil } from './claudeLimit'
@@ -74,7 +76,7 @@ const BUILTIN_READ_ONLY = new Set(['get_current_time', 'calculate', 'fetch_url',
 /** Tools that are not read-only but leave the workspace alone, so they need no checkpoint. */
 const NO_WORKSPACE_CHANGES = new Set(['ask_user', 'remember', 'forget', 'browser_open', 'browser_act', 'browser_eval', 'browser_cookies'])
 
-/** Prefix of our MCP server's tools as Claude Code names them. */
+/** Prefix of our MCP server's tools as the CLIs name them. */
 const OCTO_MCP_PREFIX = `mcp__${PERMISSION_SERVER_NAME}__`
 /** Claude Code's own sub-agent tools (named Task in older versions). They are switched off when the agent has OctoCoder agents to delegate to. */
 const CLAUDE_BUILTIN_SUBAGENTS = ['Task', 'Agent']
@@ -420,7 +422,7 @@ export class ChatEngine {
   private onAgentProvider(chat: Chat, agent: AgentDefinition): boolean {
     const harness = this.harnessFor(chat, agent)
     if (harness !== agentHarness(agent, this.deps.getSettings())) return false
-    if (harness === 'claude-code') return true
+    if (harness !== 'openai') return true
     const settings = this.deps.getSettings()
     return resolveServer(settings, chat.server ?? agent.server)?.id === resolveServer(settings, agent.server)?.id
   }
@@ -439,11 +441,11 @@ export class ChatEngine {
   setModel(chatId: string, harness: AgentHarness | undefined, model: string | undefined, server?: string): ChatMeta | null {
     const chat = this.deps.store.get(chatId)
     if (!chat) return null
-    if (harness && harness !== 'openai' && harness !== 'claude-code') return this.meta(chat)
+    if (harness && harness !== 'openai' && harness !== 'claude-code' && harness !== 'codex') return this.meta(chat)
     chat.harness = harness || undefined
     // A server only applies to model servers, and only one that exists.
     chat.server =
-      harness !== 'claude-code' && server && this.deps.getSettings().servers.some((s) => s.id === server) ? server : undefined
+      (harness ?? 'openai') === 'openai' && server && this.deps.getSettings().servers.some((s) => s.id === server) ? server : undefined
     chat.model = model?.trim() || undefined
     this.deps.store.saveNow(chat)
     const meta = this.meta(chat)
@@ -563,7 +565,7 @@ export class ChatEngine {
     ]
   }
 
-  /** The agents this agent may delegate to, as tools (for both the OpenAI and the Claude Code harness). */
+  /** The agents this agent may delegate to, as tools (for every harness). */
   delegationTools(agent: AgentDefinition, chain: string[]): Tool[] {
     if (chain.length >= MAX_AGENT_DEPTH) return []
     const out: Tool[] = []
@@ -856,20 +858,20 @@ export class ChatEngine {
   }
 
   /**
-   * Claude Code turns, waiting out the usage limit when the setting says so: the chat stays working (Stop
+   * Claude Code or Codex turns, waiting out the usage limit when the setting says so: the chat stays working (Stop
    * gives up, new messages queue) and, once the limit is over, the session is asked to go on.
    */
-  private async loopClaudeCodeThroughLimits(chat: Chat, agent: AgentDefinition, signal: AbortSignal): Promise<void> {
+  private async loopCliThroughLimits(chat: Chat, agent: AgentDefinition, harness: 'claude-code' | 'codex', signal: AbortSignal): Promise<void> {
     for (;;) {
       try {
-        return await this.loopClaudeCode(chat, agent, signal)
+        return await (harness === 'codex' ? this.loopCodex(chat, agent, signal) : this.loopClaudeCode(chat, agent, signal))
       } catch (err) {
         if (!(err instanceof UsageLimitError) || !this.deps.getSettings().claudeAutoContinue) throw err
         const at = retryTime(err)
         this.notice(
           chat,
           'warning',
-          `Claude Code reached its usage limit. OctoCoder will continue ${err.resetsAt ? 'when it resets' : 'by trying again'}, on ${new Date(at).toLocaleString()}. Press Stop to give up. Keep the app open.`
+          `${CLI_NAMES[harness]} reached its usage limit. OctoCoder will continue ${err.resetsAt ? 'when it resets' : 'by trying again'}, on ${new Date(at).toLocaleString()}. Press Stop to give up. Keep the app open.`
         )
         await waitUntil(at, signal)
         if (signal.aborted) return
@@ -881,7 +883,11 @@ export class ChatEngine {
   private async loop(chat: Chat, signal: AbortSignal): Promise<void> {
     const settings = this.deps.getSettings()
     const agent = this.agentFor(chat)
-    if (this.harnessFor(chat, agent) === 'claude-code') return this.loopClaudeCodeThroughLimits(chat, agent, signal)
+    const harness = this.harnessFor(chat, agent)
+    // A CLI's session does not know the turns that ran elsewhere: it starts again from the chat next time.
+    if (harness !== 'claude-code') delete chat.claudeSessionId
+    if (harness !== 'codex') delete chat.codexThreadId
+    if (harness !== 'openai') return this.loopCliThroughLimits(chat, agent, harness, signal)
 
     const guard = new RunGuard(resolveBudget(settings.budget, agent.budget))
     this.guards.set(chat.id, guard)
@@ -1229,39 +1235,31 @@ export class ChatEngine {
   }
 
   /**
-   * One turn through the Claude Code CLI. It runs its own tool loop; we mirror its text, thinking
-   * and tool calls into the chat (tool calls are display-only: Claude Code already ran them).
+   * What a turn through a CLI harness (Claude Code, Codex) needs besides the CLI itself: the chat messages
+   * its events are mirrored into, and the OctoCoder tools served to it over MCP (app and MCP tools, memory,
+   * skills, delegation). Undefined when there is no user message to answer.
    */
-  private async loopClaudeCode(chat: Chat, agent: AgentDefinition, signal: AbortSignal): Promise<void> {
+  private async cliTurn(chat: Chat, agent: AgentDefinition, signal: AbortSignal, askDelegation: boolean) {
     const settings = this.deps.getSettings()
     const lastUser = chat.messages.findLast((m) => m.role === 'user')
     if (!lastUser) return
     const workspace = path.resolve(expandHome(agent.workspaceDir || settings.workspaceDir))
-    // Claude Code runs its own tools, so snapshot the workspace up front (nothing to undo when it only plans).
+    // The CLI runs its own tools, so snapshot the workspace up front (nothing to undo when it only plans).
     if (agent.permissionMode !== 'plan') await this.ensureCheckpoint(chat, workspace, true)
 
     // Where the pictures are, for an agent that can hand them to another one.
     const canShare = agent.permissionMode !== 'plan' && this.delegationTools(agent, this.chains.get(chat.id) ?? [agent.id]).length > 0
     const shared = canShare ? this.deps.images : undefined
-    let prompt = userText(lastUser, shared)
-    const images = (lastUser.images ?? []).flatMap((ref) => {
-      const img = this.deps.images.load(ref.id)
-      return img ? [{ mimeType: img.mimeType, data: img.data.toString('base64') }] : []
-    })
-    if (!chat.claudeSessionId) {
-      // New session (first message, regenerate, or switched agent): replay earlier turns as text.
-      const history = transcript(chat.messages.slice(0, chat.messages.indexOf(lastUser)), shared)
-      if (history) prompt = `Earlier in this conversation:\n${history}\n\nCurrent message:\n${prompt}`
+    /** What to send; a new session (first message, regenerate, switched agent) gets earlier turns as text. */
+    const promptFor = (resumed: boolean): string => {
+      const prompt = userText(lastUser, shared)
+      const history = resumed ? '' : transcript(chat.messages.slice(0, chat.messages.indexOf(lastUser)), shared)
+      return history ? `Earlier in this conversation:\n${history}\n\nCurrent message:\n${prompt}` : prompt
     }
 
-    const byApiId = new Map<string, AssistantMessage>() // API message id -> our message
-    const streamed = new Set<string>() // API message ids whose text arrived as deltas
+    const byApiId = new Map<string, AssistantMessage>() // the CLI's message id -> our message
     const toolMsgs = new Map<string, ToolMessage>() // tool_use id -> our tool message
     let current: AssistantMessage | undefined
-    let failure: string | undefined
-    let resultText = ''
-    /** Set while the plan refuses requests. */
-    let rejected: { resetsAt?: number } | undefined
 
     const open = (apiId: string): AssistantMessage => {
       let m = byApiId.get(apiId)
@@ -1287,7 +1285,7 @@ export class ChatEngine {
       }
     }
 
-    // Delegation tools reach Claude Code through our MCP server (mcp__octo__agent__<id>). The chat shows
+    // Delegation tools reach the CLI through our MCP server (mcp__octo__agent__<id>). The chat shows
     // them like OctoCoder's own delegation (agent__<id>): "Delegate to <agent>" and an Open chat link.
     const shown = (name: string) => (name.startsWith(OCTO_MCP_PREFIX) ? name.slice(OCTO_MCP_PREFIX.length) : name)
     const waiters = new Map<string, Array<(m: ToolMessage) => void>>()
@@ -1320,13 +1318,13 @@ export class ChatEngine {
       if (!toolMsgs.has(b.id!)) addCard(b.id!, b.name ?? 'tool', b.input)
     }
 
-    // The agents this one may delegate to are served to Claude Code as tools (mcp__octo__agent__<id>), so
+    // The agents this one may delegate to are served to the CLI as tools (mcp__octo__agent__<id>), so
     // delegation works as for any other agent: its own chat nested under this one. Not while only planning.
     const chain = this.chains.get(chat.id) ?? [agent.id]
     const delegates = agent.permissionMode === 'plan' ? [] : this.delegationTools(agent, chain)
-    // The app's own memory tools, so Claude Code writes to OctoCoder's memory (shown back each turn and in
+    // The app's own memory tools, so the CLI writes to OctoCoder's memory (shown back each turn and in
     // the memory UI) instead of its own per-folder memory, which the app never reads. Bridged over the same
-    // MCP server as delegation, so they appear to Claude Code as mcp__octo__remember / mcp__octo__forget.
+    // MCP server as delegation, so they appear to it as mcp__octo__remember / mcp__octo__forget.
     const memTools = [
       ...(agent.memory === false ? [] : this.memoryTools(agent)),
       ...(agent.knowledge === false ? [] : this.knowledgeTools(chat)),
@@ -1339,11 +1337,11 @@ export class ChatEngine {
     )
     const bridged = new Map(appTools.map((t, i) => [bridgedName(t.name, i), t]))
     const guard = new RunGuard(resolveBudget(settings.budget, agent.budget))
-    /** Cards of calls run here: Claude Code's copy of their result is ignored. */
+    /** Cards of calls run here: the CLI's copy of their result is ignored. */
     const ran = new Set<string>()
     const canon = (v: unknown): string =>
       JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))) : x))
-    /** The card of a call we run: made from Claude Code's tool_use event, which arrives before the call does. */
+    /** The card of a call we run: made from the CLI's event for it, which arrives before the call does. */
     const callCard = async (name: string, args: Record<string, unknown>): Promise<ToolMessage> => {
       const wanted = canon(args)
       for (let i = 0; i < 100; i++) {
@@ -1386,23 +1384,128 @@ export class ChatEngine {
               if (problem) throw new Error(problem)
               const card = await callCard(name, args)
               ran.add(card.id)
-              return this.delegate(chat, card, tool.agentId, args, signal)
+              // Claude Code asks through its permission prompt (see loopClaudeCode); for Codex it is asked here.
+              if (askDelegation && !delegationRunsFreely(tool) && !this.chatAllowed.get(chat.id)?.has(`${OCTO_MCP_PREFIX}${name}`)) {
+                const refusal = await this.approveCliCall(chat, card, `${OCTO_MCP_PREFIX}${name}`, signal)
+                if (refusal) throw new Error(card.content)
+              }
+              // The CLI's copy of the result is ignored (see `ran`), so the card is finished here.
+              const done = (status: ToolMessage['status'], content: string) => {
+                card.status = status
+                card.content = truncate(content)
+                this.changed(chat, card)
+              }
+              try {
+                const answer = await this.delegate(chat, card, tool.agentId, args, signal)
+                done('done', answer)
+                return answer
+              } catch (err) {
+                if (!signal.aborted) done('error', describeError(err))
+                throw err
+              }
             }
           }
         : undefined
+
+    const delegationRunsFreely = (tool: Tool): boolean => {
+      // Same rule as for other agents: delegating runs without asking unless the agent or Settings say to ask.
+      const override = agent.toolApproval?.[tool.name]
+      return override ? override === 'auto' : toolPermission(settings, tool).autoApprove
+    }
+    /** How long one of our tools may take: delegated agents and waiting for the user can take long. */
+    const toolTimeoutMs = settings.claudeAutoContinue ? LIMIT_WAIT_TIMEOUT_MS : DELEGATION_TIMEOUT_MS
+
+    /** Ends the turn's messages; a failure is shown on the last one and thrown (`limit` picks the error). */
+    const finish = (failure: string | undefined, toError: (message: string) => Error = (m) => new Error(m)): void => {
+      if (signal.aborted) return settle('stopped')
+      if (!failure) return settle('done')
+      settle('error')
+      const last = [...byApiId.values()].at(-1)
+      if (last) {
+        last.error = failure
+        this.changed(chat, last)
+      } else {
+        // Nothing streamed (e.g. the CLI is missing): show the error on a message of its own.
+        this.push(chat, {
+          id: uid(),
+          role: 'assistant',
+          content: '',
+          reasoning: '',
+          status: 'error',
+          error: failure,
+          createdAt: Date.now()
+        })
+      }
+      throw toError(failure)
+    }
+
+    return {
+      settings, lastUser, workspace, promptFor, open, current: () => current, settle, finish,
+      toolMsgs, waiters, ran, addCard, addToolCall, shown, delegates, memTools, bridged, extra,
+      delegationRunsFreely, toolTimeoutMs
+    }
+  }
+
+  /** Asks the user about a CLI's tool call. Returns why it was refused, or undefined when it may run. */
+  private async approveCliCall(chat: Chat, card: ToolMessage, key: string, signal: AbortSignal): Promise<'deny' | 'cancel' | undefined> {
+    if (!this.chatAllowed.get(chat.id)?.has(key)) {
+      const decision = await this.awaitApproval(chat, card, signal)
+      if (decision === 'cancel' || signal.aborted) {
+        card.status = 'cancelled'
+        card.content = 'Cancelled by the user.'
+        this.changed(chat, card)
+        return 'cancel'
+      }
+      if (decision === 'deny') {
+        card.status = 'denied'
+        card.content = 'The user declined to run this tool call.'
+        this.changed(chat, card)
+        return 'deny'
+      }
+      if (decision === 'always' || decision === 'chat') this.allowInChat(chat.id, key)
+    }
+    card.status = 'running'
+    this.changed(chat, card)
+    return undefined
+  }
+
+  /** The card of a CLI's tool call, which may not have arrived yet: wait briefly for it. */
+  private async cliCard(
+    toolMsgs: Map<string, ToolMessage>,
+    waiters: Map<string, Array<(m: ToolMessage) => void>>,
+    id: string
+  ): Promise<ToolMessage | undefined> {
+    const card = toolMsgs.get(id)
+    if (card) return card
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(undefined), 1500)
+      waiters.set(id, [...(waiters.get(id) ?? []), (m) => (clearTimeout(timer), resolve(m))])
+    })
+  }
+
+  /**
+   * One turn through the Claude Code CLI. It runs its own tool loop; we mirror its text, thinking
+   * and tool calls into the chat (tool calls are display-only: Claude Code already ran them).
+   */
+  private async loopClaudeCode(chat: Chat, agent: AgentDefinition, signal: AbortSignal): Promise<void> {
+    const turn = await this.cliTurn(chat, agent, signal, false)
+    if (!turn) return
+    const { settings, workspace, toolMsgs, waiters, ran, addCard, addToolCall, shown, delegates, memTools, bridged, extra } = turn
+    const images = (turn.lastUser.images ?? []).flatMap((ref) => {
+      const img = this.deps.images.load(ref.id)
+      return img ? [{ mimeType: img.mimeType, data: img.data.toString('base64') }] : []
+    })
+    const streamed = new Set<string>() // API message ids whose text arrived as deltas
+    let failure: string | undefined
+    let resultText = ''
+    /** Set while the plan refuses requests. */
+    let rejected: { resetsAt?: number } | undefined
 
     // Permission requests from Claude Code arrive over a local MCP server, separately from the
     // event stream, so the tool's card may not exist yet: wait briefly, then create it.
     const permission = await registerPermissionHandler(async (req: PermissionRequest): Promise<PermissionDecision> => {
       if (this.chatAllowed.get(chat.id)?.has(req.toolName)) return { allow: true }
-      let card = req.toolUseId ? toolMsgs.get(req.toolUseId) : undefined
-      if (!card && req.toolUseId) {
-        const id = req.toolUseId
-        card = await new Promise<ToolMessage | undefined>((resolve) => {
-          const timer = setTimeout(() => resolve(undefined), 1500)
-          waiters.set(id, [...(waiters.get(id) ?? []), (m) => (clearTimeout(timer), resolve(m))])
-        })
-      }
+      let card = req.toolUseId ? await this.cliCard(toolMsgs, waiters, req.toolUseId) : undefined
       card ??= addCard(req.toolUseId ?? `call_${uid()}`, req.toolName, req.input)
 
       // The app's own memory tools run without asking, as they do for local agents.
@@ -1420,14 +1523,10 @@ export class ChatEngine {
       }
 
       const delegate = delegates.find((t) => `${OCTO_MCP_PREFIX}${t.name}` === req.toolName)
-      if (delegate) {
-        // Same rule as for other agents: delegating runs without asking unless the agent or Settings say to ask.
-        const override = agent.toolApproval?.[delegate.name]
-        if (override ? override === 'auto' : toolPermission(settings, delegate).autoApprove) {
-          card.status = 'running'
-          this.changed(chat, card)
-          return { allow: true }
-        }
+      if (delegate && turn.delegationRunsFreely(delegate)) {
+        card.status = 'running'
+        this.changed(chat, card)
+        return { allow: true }
       }
 
       if (req.toolName === 'AskUserQuestion') {
@@ -1459,22 +1558,9 @@ export class ChatEngine {
         return { allow: true, updatedInput: { ...req.input, answers } }
       }
 
-      const decision = await this.awaitApproval(chat, card, signal)
-      if (decision === 'cancel' || signal.aborted) {
-        card.status = 'cancelled'
-        card.content = 'Cancelled by the user.'
-        this.changed(chat, card)
-        return { allow: false, message: 'The user stopped this run.' }
-      }
-      if (decision === 'deny') {
-        card.status = 'denied'
-        card.content = 'The user declined to run this tool call.'
-        this.changed(chat, card)
-        return { allow: false, message: 'The user declined this tool call. Do not retry it; ask what to do instead.' }
-      }
-      if (decision === 'always' || decision === 'chat') this.allowInChat(chat.id, req.toolName)
-      card.status = 'running'
-      this.changed(chat, card)
+      const refusal = await this.approveCliCall(chat, card, req.toolName, signal)
+      if (refusal === 'cancel') return { allow: false, message: 'The user stopped this run.' }
+      if (refusal) return { allow: false, message: 'The user declined this tool call. Do not retry it; ask what to do instead.' }
       return { allow: true }
     }, extra)
 
@@ -1482,7 +1568,7 @@ export class ChatEngine {
       for await (const ev of streamClaudeCode({
         command: settings.claudePath,
         cwd: workspace,
-        prompt,
+        prompt: turn.promptFor(!!chat.claudeSessionId),
         images,
         systemPrompt: (
           renderSystemPrompt(agent, settings, this.memoryText(chat, agent)).trim() +
@@ -1494,7 +1580,7 @@ export class ChatEngine {
         permissionMcpConfig: permission.mcpConfig,
         // Claude Code's own sub-agents would bypass the chats, limits and rules above: use ours instead.
         disallowedTools: delegates.length ? CLAUDE_BUILTIN_SUBAGENTS : undefined,
-        toolTimeoutMs: delegates.length || bridged.size ? (settings.claudeAutoContinue ? LIMIT_WAIT_TIMEOUT_MS : DELEGATION_TIMEOUT_MS) : undefined,
+        toolTimeoutMs: delegates.length || bridged.size ? turn.toolTimeoutMs : undefined,
         effort: chat.effort ?? agent.effort,
         sessionId: chat.claudeSessionId,
         signal
@@ -1508,8 +1594,9 @@ export class ChatEngine {
           const se = ev.event
           if (se.type === 'message_start' && se.message?.id) {
             streamed.add(se.message.id)
-            open(se.message.id)
-          } else if (se.type === 'content_block_delta' && current) {
+            turn.open(se.message.id)
+          } else if (se.type === 'content_block_delta' && turn.current()) {
+            const current = turn.current()!
             const content = se.delta?.type === 'text_delta' ? (se.delta.text ?? '') : ''
             const reasoning = se.delta?.type === 'thinking_delta' ? (se.delta.thinking ?? '') : ''
             if (content || reasoning) {
@@ -1521,7 +1608,7 @@ export class ChatEngine {
           }
         } else if (ev.type === 'assistant' && ev.message) {
           const apiId = ev.message.id ?? uid()
-          const m = open(apiId)
+          const m = turn.open(apiId)
           const blocks: ClaudeBlock[] = Array.isArray(ev.message.content) ? ev.message.content : []
           const fresh = !streamed.has(apiId)
           for (const b of blocks) {
@@ -1552,34 +1639,266 @@ export class ChatEngine {
         }
       }
     } catch (err) {
-      if (signal.aborted) return settle('stopped')
+      if (signal.aborted) return turn.settle('stopped')
       failure = describeError(err)
     } finally {
       permission.dispose()
     }
 
-    if (signal.aborted) return settle('stopped')
-    if (failure) {
-      settle('error')
-      const last = [...byApiId.values()].at(-1)
-      if (last) {
-        last.error = failure
-        this.changed(chat, last)
-      } else {
-        // Nothing streamed (e.g. the CLI is missing): show the error on a message of its own.
-        this.push(chat, {
-          id: uid(),
-          role: 'assistant',
-          content: '',
-          reasoning: '',
-          status: 'error',
-          error: failure,
-          createdAt: Date.now()
-        })
+    turn.finish(failure, (message) => claudeFailure(resultText || message, resultText, rejected))
+  }
+
+  /**
+   * One turn through `codex app-server`. Like Claude Code, Codex runs its own tool loop and we mirror it into
+   * the chat; its requests to run something outside what the permission mode allows are asked in the chat.
+   */
+  private async loopCodex(chat: Chat, agent: AgentDefinition, signal: AbortSignal): Promise<void> {
+    const turn = await this.cliTurn(chat, agent, signal, true)
+    if (!turn) return
+    const { settings, workspace, toolMsgs, waiters, ran, addCard, addToolCall, delegates, memTools, bridged, extra } = turn
+    const tools = extra ? await registerPermissionHandler(undefined, extra) : undefined
+
+    const instructions = (
+      renderSystemPrompt(agent, settings, this.memoryText(chat, agent)).trim() +
+      appToolsNote([...bridged.keys()]) +
+      delegationNote(delegates, this.deps.getAgents())
+    ).trim()
+    const instructionsHash = createHash('sha256').update(instructions).digest('hex')
+    const params = {
+      cwd: workspace,
+      model: this.modelFor(chat, agent),
+      ...codexPolicy(agent.permissionMode),
+      config: {
+        // OctoCoder adds AGENTS.md (per agent) and keeps the memory itself.
+        project_doc_max_bytes: 0,
+        'features.memories': false,
+        // Codex's own sub-agents would bypass the chats, limits and rules of OctoCoder's: use ours instead.
+        ...(delegates.length ? { 'features.multi_agent': false, 'features.multi_agent_v2': false } : {}),
+        // These ask in OctoCoder when they need to (see runTool and cliTurn), so Codex must not.
+        ...(tools
+          ? { mcp_servers: { [PERMISSION_SERVER_NAME]: { url: tools.url, default_tools_approval_mode: 'approve', tool_timeout_sec: turn.toolTimeoutMs / 1000 } } }
+          : {})
       }
-      throw claudeFailure(resultText || failure, resultText, rejected)
     }
-    settle('done')
+
+    let threadId = ''
+    let turnId = ''
+    let failure: string | undefined
+    let usageLimit = false
+    let limits: CodexRateLimits = {}
+    let ended!: () => void
+    const completed = new Promise<void>((resolve) => (ended = resolve))
+    const streamed = new Set<string>() // item ids whose text arrived as deltas
+    let textItem = ''
+
+    /** The message text of an item goes into: a new one once the last has text or tool calls of its own. */
+    const messageFor = (itemId: string): AssistantMessage => {
+      const current = turn.current()
+      if (current && !current.tool_calls?.length && (!current.content || textItem === itemId)) return current
+      return turn.open(itemId)
+    }
+    const append = (itemId: string, content: string, reasoning: string): void => {
+      if (!content && !reasoning) return
+      const m = messageFor(itemId)
+      if (content) textItem = itemId
+      m.content += content
+      m.reasoning += reasoning
+      this.deps.store.save(chat)
+      this.emit({ chatId: chat.id, type: 'delta', messageId: m.id, content, reasoning })
+    }
+    const startCall = (item: CodexItem): void => {
+      const call = codexCall(item)
+      if (!call) return
+      const current = turn.current() ?? turn.open(item.id)
+      addToolCall(current, { type: 'tool_use', id: item.id, name: call.name, input: call.args })
+      const card = toolMsgs.get(item.id)
+      if (card && item.changes) {
+        card.diff = codexDiff(item.changes)
+        this.changed(chat, card)
+      }
+    }
+    const endCall = (item: CodexItem): void => {
+      const call = codexCall(item)
+      if (!call) return
+      // Our own tools have their cards filled in where they run.
+      if (item.type === 'mcpToolCall' && item.server === PERMISSION_SERVER_NAME && !toolMsgs.has(item.id)) return
+      if (!toolMsgs.has(item.id)) startCall(item)
+      const card = toolMsgs.get(item.id)!
+      if (ran.has(card.id) || card.status === 'denied' || card.status === 'cancelled') return
+      card.args = JSON.stringify(call.args)
+      const result = codexResult(item)
+      card.status = result.failed ? 'error' : 'done'
+      if (result.images.length) {
+        const saved = this.deps.images.saveBase64(result.images)
+        if (saved.refs.length) card.images = saved.refs
+      }
+      card.content = truncate(result.text || (card.images?.length ? '[image]' : '(no output)'))
+      this.changed(chat, card)
+    }
+
+    const onNotification = (method: string, p: any): void => {
+      if (method === 'account/rateLimits/updated') {
+        // Updates are partial: keep what an earlier one said.
+        limits = { primary: p.rateLimits?.primary ?? limits.primary, secondary: p.rateLimits?.secondary ?? limits.secondary }
+        return
+      }
+      if (p.threadId !== threadId) return
+      if (method === 'turn/started') turnId = p.turn?.id ?? turnId
+      else if (method === 'item/agentMessage/delta') {
+        streamed.add(p.itemId)
+        append(p.itemId, p.delta ?? '', '')
+      } else if (method === 'item/reasoning/summaryTextDelta' || method === 'item/reasoning/textDelta') {
+        streamed.add(p.itemId)
+        append(p.itemId, '', p.delta ?? '')
+      } else if (method === 'item/reasoning/summaryPartAdded') {
+        if (turn.current()?.reasoning) append(p.itemId, '', '\n\n')
+      } else if (method === 'item/started') startCall(p.item)
+      else if (method === 'item/completed') {
+        const item: CodexItem = p.item
+        if (item.type === 'agentMessage' && !streamed.has(item.id)) append(item.id, item.text ?? '', '')
+        else if (item.type === 'reasoning' && !streamed.has(item.id)) append(item.id, '', (item.summary ?? []).join('\n\n'))
+        else endCall(item)
+      } else if (method === 'thread/tokenUsage/updated') {
+        const current = turn.current()
+        const last = p.tokenUsage?.last
+        if (current && last) current.usage = { prompt: last.inputTokens ?? 0, completion: last.outputTokens ?? 0 }
+      } else if (method === 'turn/completed') {
+        if (p.turn?.status === 'failed') {
+          failure = p.turn.error?.message || 'Codex reported an error'
+          usageLimit = p.turn.error?.codexErrorInfo === 'usageLimitExceeded'
+        }
+        ended()
+      }
+    }
+
+    const card = async (id: string, name: string, args: Record<string, unknown>): Promise<ToolMessage> => {
+      const found = await this.cliCard(toolMsgs, waiters, id)
+      const tm = found ?? addCard(id, name, args)
+      // What the approval is about (why it wants more, which host) belongs on the card.
+      tm.args = JSON.stringify({ ...args, ...JSON.parse(tm.args), ...pickDefined(args, ['reason', 'network']) })
+      return tm
+    }
+    const decide = async (tm: ToolMessage, key: string): Promise<'accept' | 'decline' | 'cancel'> => {
+      const refusal = await this.approveCliCall(chat, tm, key, signal)
+      return refusal === 'deny' ? 'decline' : (refusal ?? 'accept')
+    }
+    const onRequest = async (method: string, p: any): Promise<unknown> => {
+      switch (method) {
+        case 'item/commandExecution/requestApproval': {
+          const network = p.networkApprovalContext
+          const tm = await card(p.itemId, 'shell', {
+            command: p.command ?? undefined,
+            reason: p.reason ?? undefined,
+            network: network ? `${network.protocol}://${network.host}` : undefined
+          })
+          return { decision: await decide(tm, 'shell') }
+        }
+        case 'item/fileChange/requestApproval': {
+          const tm = await card(p.itemId, 'apply_patch', { reason: p.reason ?? undefined })
+          return { decision: await decide(tm, 'apply_patch') }
+        }
+        case 'item/permissions/requestApproval': {
+          const tm = await card(p.itemId, 'request_permissions', { reason: p.reason ?? undefined, permissions: p.permissions })
+          const decision = await decide(tm, 'request_permissions')
+          if (tm.status === 'running') {
+            tm.status = 'done'
+            this.changed(chat, tm)
+          }
+          return { permissions: decision === 'accept' ? pickDefined(p.permissions ?? {}, ['network', 'fileSystem']) : {}, scope: 'turn' }
+        }
+        case 'mcpServer/elicitation/request': {
+          // A tool of an MCP server from the user's own Codex config wants approval. Forms are not supported.
+          if (p._meta?.codex_approval_kind !== 'mcp_tool_call') return { action: 'decline', content: null, _meta: null }
+          const name = `mcp__${p.serverName}__${p._meta.tool_name ?? 'tool'}`
+          const tm =
+            [...toolMsgs.values()].find((t) => t.name === name && t.status === 'running') ??
+            addCard(`call_${uid()}`, name, p._meta.tool_params)
+          const decision = await decide(tm, name)
+          return { action: decision === 'accept' ? 'accept' : decision, content: decision === 'accept' ? {} : null, _meta: null }
+        }
+        case 'item/tool/requestUserInput': {
+          const tm = await card(p.itemId, 'ask_user', {})
+          const answers: Record<string, { answers: string[] }> = {}
+          for (const q of p.questions ?? []) {
+            const options: string[] = (q.options ?? []).map((o: any) => String(o.label ?? o))
+            const question: UserQuestion = options.length
+              ? { kind: 'select', question: q.question, options }
+              : { kind: 'text', question: q.question }
+            const answer = await this.askUser(chat, tm, question, signal)
+            if (!answer || signal.aborted) break
+            answers[q.id] = { answers: [...(answer.selected ?? []), answer.other?.trim(), answer.text?.trim()].filter((a): a is string => !!a) }
+          }
+          tm.status = 'done'
+          this.changed(chat, tm)
+          return { answers }
+        }
+        default:
+          throw new Error(`OctoCoder does not handle ${method}`)
+      }
+    }
+
+    let client: CodexClient | undefined
+    /** Ends the turn when the user presses Stop: ask Codex to (it stops its commands), then end the process. */
+    const stop = () => {
+      const running = client
+      // Before the turn started there is nothing to interrupt: ending the process also fails a pending request.
+      if (!running || !turnId) return running?.close()
+      const interrupt = running.request('turn/interrupt', { threadId, turnId }).catch(() => {})
+      void Promise.race([interrupt, new Promise((r) => setTimeout(r, 2000))]).then(ended)
+    }
+    try {
+      client = await CodexClient.start(settings.codexPath, workspace, { onNotification, onRequest })
+      signal.addEventListener('abort', stop)
+      if (!signal.aborted) {
+        let resumed = false
+        if (chat.codexThreadId) {
+          try {
+            await client.request('thread/resume', { threadId: chat.codexThreadId, excludeTurns: true, developerInstructions: instructions, ...params })
+            threadId = chat.codexThreadId
+            resumed = true
+          } catch (err) {
+            // Its saved session is gone (cleared, or another computer's): start over from the chat.
+            if (!/no rollout found|not found/i.test((err as Error).message)) throw err
+          }
+        }
+        if (!resumed) {
+          const started = await client.request('thread/start', { developerInstructions: instructions, ...params })
+          threadId = started.thread.id
+          chat.codexThreadId = threadId
+          chat.codexInstructions = instructionsHash
+        } else if (chat.codexInstructions !== instructionsHash) {
+          // A resumed thread keeps the instructions it started with: add the current ones.
+          const text = `Your instructions were updated. These replace the earlier ones:\n\n${instructions}`
+          await client.request('thread/inject_items', { threadId, items: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text }] }] })
+          chat.codexInstructions = instructionsHash
+        }
+        this.deps.store.save(chat)
+
+        const images = (turn.lastUser.images ?? []).flatMap((ref) => {
+          const file = this.deps.images.pathOf(ref.id)
+          return file ? [{ type: 'localImage', path: file }] : []
+        })
+        const started = await client.request('turn/start', {
+          threadId,
+          input: [...images, { type: 'text', text: turn.promptFor(resumed), text_elements: [] }],
+          effort: chat.effort ?? agent.effort,
+          summary: 'auto'
+        })
+        turnId ||= started?.turn?.id ?? ''
+        await Promise.race([completed, client.closed])
+        if (usageLimit && !limitReset(limits)) {
+          limits = (await client.request('account/rateLimits/read').catch(() => undefined))?.rateLimits ?? limits
+        }
+      }
+    } catch (err) {
+      if (!signal.aborted) failure = describeError(err)
+    } finally {
+      signal.removeEventListener('abort', stop)
+      client?.close()
+      tools?.dispose()
+    }
+
+    turn.finish(failure, (message) => (usageLimit ? new UsageLimitError(message, limitReset(limits)) : new Error(message)))
   }
 
   private async runTool(
@@ -1835,7 +2154,8 @@ export class ChatEngine {
       })
       this.deps.images.removeFromMessages(chat.messages.slice(index))
       chat.messages.splice(index)
-      delete chat.claudeSessionId // Claude Code's own session still remembers the removed turns
+      delete chat.claudeSessionId // the CLI's own session still remembers the removed turns
+      delete chat.codexThreadId
       draft = target.content
     } else {
       this.notice(
@@ -1987,16 +2307,17 @@ export class ChatEngine {
     this.push(chat, msg)
     const prompt = summaryPrompt(instructions)
     try {
-      const raw =
-        this.harnessFor(chat, agent) === 'claude-code'
-          ? await this.summarizeWithClaudeCode(chat, agent, settings, msg, prompt, signal)
-          : await this.summarizeWithServer(chat, agent, settings, msg, prompt, signal)
+      const harness = this.harnessFor(chat, agent)
+      const summarize =
+        harness === 'claude-code' ? this.summarizeWithClaudeCode : harness === 'codex' ? this.summarizeWithCodex : this.summarizeWithServer
+      const raw = await summarize.call(this, chat, agent, settings, msg, prompt, signal)
       if (signal.aborted) throw new Error('Stopped')
       const summary = raw.replace(/<think>[\s\S]*?<\/think>/g, '').trim()
       if (!summary) throw new Error('The model returned an empty summary')
       msg.content = summary
       msg.status = 'done'
-      delete chat.claudeSessionId // the next Claude Code turn starts a new session from the summary
+      delete chat.claudeSessionId // the next CLI turn starts a new session from the summary
+      delete chat.codexThreadId
       this.seenFiles.delete(chat.id) // file contents read before are out of view: read again before editing
     } catch (err) {
       msg.content = ''
@@ -2164,6 +2485,64 @@ export class ChatEngine {
     return result ?? streamedText
   }
 
+  /** Summary from Codex: continues its thread (it holds the whole history), read-only and without OctoCoder's tools. */
+  private async summarizeWithCodex(
+    chat: Chat,
+    agent: AgentDefinition,
+    settings: Settings,
+    msg: CompactionMessage,
+    prompt: string,
+    signal: AbortSignal
+  ): Promise<string> {
+    const workspace = path.resolve(expandHome(agent.workspaceDir || settings.workspaceDir))
+    const params = { cwd: workspace, model: this.modelFor(chat, agent), ...codexPolicy('plan'), config: { 'features.memories': false } }
+    let text = ''
+    let failure: string | undefined
+    let ended!: () => void
+    const completed = new Promise<void>((resolve) => (ended = resolve))
+    const client = await CodexClient.start(settings.codexPath, workspace, {
+      onNotification: (method, p) => {
+        if (method === 'item/agentMessage/delta' || method === 'item/reasoning/summaryTextDelta') {
+          const content = method === 'item/agentMessage/delta' ? (p.delta ?? '') : ''
+          const thought = content ? '' : (p.delta ?? '')
+          text += content
+          msg.content += content
+          msg.reasoning = (msg.reasoning ?? '') + thought
+          this.deps.store.save(chat)
+          this.emit({ chatId: chat.id, type: 'delta', messageId: msg.id, content, reasoning: thought })
+        } else if (method === 'turn/completed') {
+          if (p.turn?.status === 'failed') failure = p.turn.error?.message || 'Codex could not write the summary'
+          ended()
+        }
+      }
+    })
+    signal.addEventListener('abort', ended)
+    try {
+      let input = prompt
+      let threadId = chat.codexThreadId
+      if (threadId) {
+        try {
+          await client.request('thread/resume', { threadId, excludeTurns: true, ...params })
+        } catch (err) {
+          if (!/no rollout found|not found/i.test((err as Error).message)) throw err
+          threadId = undefined
+        }
+      }
+      if (!threadId) {
+        threadId = (await client.request('thread/start', params)).thread.id
+        input = `The conversation so far:\n${transcript(chat.messages)}\n\n${prompt}`
+      }
+      if (signal.aborted) return ''
+      await client.request('turn/start', { threadId, input: [{ type: 'text', text: input, text_elements: [] }], effort: chat.effort ?? agent.effort })
+      await Promise.race([completed, client.closed])
+      if (failure) throw new Error(failure)
+      return text
+    } finally {
+      signal.removeEventListener('abort', ended)
+      client.close()
+    }
+  }
+
   private async generateTitle(chat: Chat): Promise<void> {
     const firstUser = chat.messages.find((m) => m.role === 'user')
     if (!firstUser) return
@@ -2171,7 +2550,7 @@ export class ChatEngine {
     let title = fallback
     try {
       if (!firstUser.content.trim()) throw new Error('nothing to summarize')
-      if (this.harnessFor(chat, this.agentFor(chat)) === 'claude-code') throw new Error('no local model for titles')
+      if (this.harnessFor(chat, this.agentFor(chat)) !== 'openai') throw new Error('no local model for titles')
       const agent = this.agentFor(chat)
       const server = this.serverFor(chat, agent)
       const model = this.serverModel(chat, agent, server)
@@ -2448,10 +2827,60 @@ function estimateRequestTokens(body: Record<string, unknown>): number {
   return estimateTokens(json + JSON.stringify(body.tools ?? '')) + estimateTokens('x'.repeat(IMAGE_CHARS)) * countImages(body.messages)
 }
 
-/** The name a tool is served to Claude Code under: the API limits "mcp__octo__<name>" to 64 characters. */
+/** The name a tool is served to a CLI under: the API limits "mcp__octo__<name>" to 64 characters. */
 function bridgedName(name: string, index: number): string {
   const max = 64 - OCTO_MCP_PREFIX.length
   return name.length <= max ? name : `${name.slice(0, max - 4)}_${index}`
+}
+
+/** A Codex item that is a tool call, as the name and arguments its card shows. */
+function codexCall(item: CodexItem): { name: string; args: Record<string, unknown> } | undefined {
+  switch (item.type) {
+    case 'commandExecution':
+      return { name: 'shell', args: { command: item.command } }
+    case 'fileChange':
+      return { name: 'apply_patch', args: { path: (item.changes ?? []).map((c) => c.path).join(', ') || undefined } }
+    case 'mcpToolCall':
+      return {
+        name: item.server === PERMISSION_SERVER_NAME ? `${OCTO_MCP_PREFIX}${item.tool}` : `mcp__${item.server}__${item.tool}`,
+        args: (item.arguments ?? {}) as Record<string, unknown>
+      }
+    case 'webSearch':
+      return { name: 'web_search', args: { query: item.query } }
+    case 'imageView':
+      return { name: 'view_image', args: { path: item.path } }
+  }
+}
+
+/** What a finished Codex tool call returned. */
+function codexResult(item: CodexItem): { text: string; failed: boolean; images: Array<{ mimeType: string; data: string }> } {
+  const parts = item.result?.content ?? []
+  const images = parts.flatMap((c) => (c.type === 'image' && c.data ? [{ mimeType: c.mimeType ?? 'image/png', data: c.data }] : []))
+  let text = item.error?.message ?? parts.map((c) => c.text ?? '').filter(Boolean).join('\n')
+  if (item.type === 'commandExecution') {
+    text = item.aggregatedOutput ?? ''
+    if (item.exitCode) text = `${text}${text.endsWith('\n') || !text ? '' : '\n'}Exit code ${item.exitCode}`
+  } else if (item.type === 'fileChange') text = item.status === 'completed' ? 'Applied.' : 'The changes were not applied.'
+  else if (item.type === 'webSearch') text = 'Searched.'
+  return { text, images, failed: item.status === 'failed' || item.status === 'declined' || !!item.error }
+}
+
+/** Codex's file changes as one diff: it sends the whole text for new and deleted files, hunks for edits. */
+function codexDiff(changes: CodexFileChange[]): string {
+  return changes
+    .map((c) => {
+      const moved = c.kind.type === 'update' ? c.kind.move_path : undefined
+      const head = `--- ${c.path}\n+++ ${moved || c.path}\n`
+      if (c.kind.type === 'update') return head + c.diff.replace(/\n$/, '')
+      const sign = c.kind.type === 'add' ? '+' : '-'
+      return `${head}@@ @@\n${c.diff.replace(/\n$/, '').split('\n').map((l) => sign + l).join('\n')}`
+    })
+    .join('\n')
+}
+
+/** The named properties of an object that have a value. */
+function pickDefined(from: Record<string, unknown>, keys: string[]): Record<string, unknown> {
+  return Object.fromEntries(keys.flatMap((k) => (from[k] === undefined || from[k] === null ? [] : [[k, from[k]]])))
 }
 
 /** Claude Code loads MCP tools on demand: name OctoCoder's, so the model knows they are there. */
@@ -2479,7 +2908,7 @@ function delegationNote(delegates: Tool[], agents: AgentDefinition[]): string {
   )
 }
 
-/** Earlier turns as plain text, to seed a fresh Claude Code session. */
+/** Earlier turns as plain text, to seed a fresh CLI session. */
 function transcript(messages: Message[], images?: ImageStore): string {
   return activeHistory(messages)
     .map((m) => {

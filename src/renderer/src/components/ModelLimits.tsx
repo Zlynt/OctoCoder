@@ -54,7 +54,7 @@ export function ModelLimits({ value, onChange, overrides, onOverridesChange, mod
     <div className="space-y-2">
       <Label>{t('Agents at once per model (0 = unlimited)')}</Label>
       <p className="text-xs text-muted-foreground">
-        {t('How many agents may send requests to the same model at the same time; the others wait their turn. Match what the server can run in parallel (llama.cpp: --parallel). Agents running tools hold no slot. Does not apply to Claude Code.')}
+        {t('How many agents may send requests to the same model at the same time; the others wait their turn. Match what the server can run in parallel (llama.cpp: --parallel). Agents running tools hold no slot. Does not apply to Claude Code or Codex.')}
       </p>
       <div className="flex items-center gap-2">
         <span className="w-64 shrink-0 text-sm text-muted-foreground">{t('Every model')}</span>

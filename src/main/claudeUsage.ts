@@ -3,18 +3,18 @@
 
 import { execFile } from 'node:child_process'
 import os from 'node:os'
-import type { ClaudeUsage, ClaudeUsageWindow } from '@shared/types'
+import type { PlanUsage, PlanUsageWindow } from '@shared/types'
 
 /** Readings younger than this are reused. */
 const FRESH_MS = 60_000
 
 /** "Current session: 74% used · … · resets Dec 27 at 8:20pm (Atlantic/Madeira)", one line per limit. */
-export function parseUsage(text: string): ClaudeUsageWindow[] {
+export function parseUsage(text: string): PlanUsageWindow[] {
   return text.split('\n').flatMap((line) => {
     const m = /^Current (session|week)(?: \(([^)]*)\))?:\s*(\d+(?:\.\d+)?)% used(?:.*?\bresets\s+(.+))?/i.exec(line.trim())
     if (!m) return []
-    const window: ClaudeUsageWindow = {
-      kind: m[1].toLowerCase() as ClaudeUsageWindow['kind'],
+    const window: PlanUsageWindow = {
+      kind: m[1].toLowerCase() as PlanUsageWindow['kind'],
       used: Math.min(100, Math.round(Number(m[3])))
     }
     if (m[2] && !/^all models$/i.test(m[2])) window.model = m[2].replace(/\s+only$/i, '')
@@ -23,7 +23,7 @@ export function parseUsage(text: string): ClaudeUsageWindow[] {
   })
 }
 
-function read(command: string): Promise<ClaudeUsage> {
+function read(command: string): Promise<PlanUsage> {
   return new Promise((resolve) => {
     const child = execFile(
       command,
@@ -50,11 +50,11 @@ function read(command: string): Promise<ClaudeUsage> {
   })
 }
 
-let last: { command: string; at: number; usage: Promise<ClaudeUsage> } | undefined
+let last: { command: string; at: number; usage: Promise<PlanUsage> } | undefined
 let reading = false
 
 /** The limits of the signed-in account. Calls made while one is being read share its answer. */
-export function claudeCodeUsage(path: string, force = false): Promise<ClaudeUsage> {
+export function claudeCodeUsage(path: string, force = false): Promise<PlanUsage> {
   const command = path.trim() || 'claude'
   if (last?.command === command && (reading || (!force && Date.now() - last.at < FRESH_MS))) return last.usage
   reading = true

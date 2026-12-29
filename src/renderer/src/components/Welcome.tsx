@@ -4,7 +4,7 @@
 
 import { useState } from 'react'
 import { ArrowLeft, ArrowRight, Check, FolderOpen, Loader2, PlugZap } from 'lucide-react'
-import { CLAUDE_CODE_ID, resolveServer, type AgentDefinition, type ModelServer, type Settings } from '@shared/types'
+import { CLAUDE_CODE_ID, CODEX_ID, resolveServer, type AgentDefinition, type ModelServer, type Settings } from '@shared/types'
 import { OCTOPUS_INNER, OCTOPUS_VIEWBOX } from '@shared/octopus'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -208,17 +208,24 @@ export function Welcome({ settings, agents, onFinish }: Props) {
                 </p>
               </div>
               <details className="rounded-lg border px-3 py-2 text-sm">
-                <summary className="cursor-pointer text-muted-foreground select-none">{t('Using Claude Code?')}</summary>
+                <summary className="cursor-pointer text-muted-foreground select-none">{t('Using Claude Code or Codex?')}</summary>
                 <div className="mt-3 space-y-1.5">
                   <p className="text-xs text-muted-foreground">
-                    {t('Agents can also run through the Claude Code CLI instead of the model server. Choose it per agent, or per chat next to the model.')}
+                    {t('Agents can also run through the Claude Code or Codex CLI instead of the model server. Choose it per agent, or per chat next to the model.')}
                   </p>
-                  <Label>{t('Claude Code path (for agents using the Claude Code harness; empty = “claude” from PATH)')}</Label>
+                  <Label>{t('Path to {command} (empty = “{command}” from PATH)', { command: 'claude' })}</Label>
                   <Input
                     className="font-mono text-xs"
                     placeholder="claude"
                     value={draft.claudePath}
                     onChange={(e) => set('claudePath', e.target.value)}
+                  />
+                  <Label>{t('Path to {command} (empty = “{command}” from PATH)', { command: 'codex' })}</Label>
+                  <Input
+                    className="font-mono text-xs"
+                    placeholder="codex"
+                    value={draft.codexPath}
+                    onChange={(e) => set('codexPath', e.target.value)}
                   />
                 </div>
               </details>
@@ -291,11 +298,12 @@ export function Welcome({ settings, agents, onFinish }: Props) {
                       draft.servers.some((s) => s.id === server.id)
                         ? draft.servers.map((s) => (s.id === server.id ? server : s))
                         : [...draft.servers, server],
-                      // Claude Code stays the default if it was; otherwise this server becomes it.
-                      draft.defaultServerId === CLAUDE_CODE_ID ? CLAUDE_CODE_ID : server.id
+                      // A CLI stays the default if it was; otherwise this server becomes it.
+                      draft.defaultServerId === CLAUDE_CODE_ID || draft.defaultServerId === CODEX_ID ? draft.defaultServerId : server.id
                     ),
                     contextWindow: draft.contextWindow,
                     claudePath: draft.claudePath.trim(),
+                    codexPath: draft.codexPath.trim(),
                     modelAgentLimits: limitsFor(draft, server.model.trim(), limit),
                     workspaceDir: draft.workspaceDir.trim(),
                     defaultAgentId: draft.defaultAgentId

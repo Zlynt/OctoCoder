@@ -28,8 +28,8 @@
 //   agents: [project-manager]                          # agents it can delegate to
 //   readAgentsMd: true
 //   effort: high                  # default thinking effort: low | medium | high | xhigh | max
-//   harness: claude-code          # run through the Claude Code CLI (default: openai)
-//   permissionMode: acceptEdits   # Claude Code only: default | acceptEdits | plan | bypassPermissions
+//   harness: claude-code          # run through the Claude Code CLI, or "codex" (default: openai)
+//   permissionMode: acceptEdits   # Claude Code and Codex: default | acceptEdits | plan | bypassPermissions
 //   ---
 //   System prompt in Markdown...
 
@@ -132,7 +132,7 @@ function parseAgent(id: string, text: string): AgentDefinition {
     agents: stringList(front.agents, 'agents'),
     readAgentsMd: front.readAgentsMd === false ? false : undefined,
     effort: oneOf(front.effort, THINKING_EFFORTS, 'effort'),
-    harness: oneOf(front.harness, ['openai', 'claude-code'] as const, 'harness'),
+    harness: oneOf(front.harness, ['openai', 'claude-code', 'codex'] as const, 'harness'),
     permissionMode: oneOf(front.permissionMode, CLAUDE_PERMISSION_MODES, 'permissionMode')
   }
 }
@@ -140,7 +140,7 @@ function parseAgent(id: string, text: string): AgentDefinition {
 function serializeAgent(agent: AgentDefinition): string {
   const front: Record<string, unknown> = { name: agent.name, description: agent.description }
   if (agent.model) front.model = agent.model
-  if (agent.server && agent.harness !== 'claude-code') front.server = agent.server
+  if (agent.server && (agent.harness ?? 'openai') === 'openai') front.server = agent.server
   if (agent.temperature !== undefined) front.temperature = agent.temperature
   if (agent.workspaceDir) front.workspace = agent.workspaceDir
   if (agent.budget && Object.keys(agent.budget).length) front.budget = agent.budget
@@ -154,8 +154,8 @@ function serializeAgent(agent: AgentDefinition): string {
   if (agent.agents?.length) front.agents = agent.agents
   if (agent.readAgentsMd === false) front.readAgentsMd = false
   if (agent.effort) front.effort = agent.effort
-  if (agent.harness === 'claude-code') front.harness = agent.harness
-  // Also without harness: the agent may run on Claude Code because it is the default.
+  if (agent.harness === 'claude-code' || agent.harness === 'codex') front.harness = agent.harness
+  // Also without harness: the agent may run on a CLI because it is the default.
   if (agent.permissionMode && agent.harness !== 'openai' && !agent.server) front.permissionMode = agent.permissionMode
   return `---\n${YAML.stringify(front, { lineWidth: 0 })}---\n\n${agent.systemPrompt.trim()}\n`
 }

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, Archive, Bot, CornerUpLeft, BookOpen, Info, PanelLeftClose, PanelLeftOpen, Plug, X, Zap } from 'lucide-react'
-import { CLAUDE_MODELS, agentHarness, defaultHarness, resolveServer, type AgentDefinition, type AgentHarness, ApprovalDecision, type Chat, type ImageUpload, McpState, QuestionAnswer, Settings } from '@shared/types'
+import { CLAUDE_MODELS, CLI_NAMES, agentHarness, defaultHarness, resolveServer, type AgentDefinition, type AgentHarness, ApprovalDecision, type Chat, type ImageUpload, McpState, QuestionAnswer, Settings } from '@shared/types'
 import { AgentsView } from '@/components/AgentsView'
 import { AutomationsView } from '@/components/AutomationsView'
-import { ClaudeUsageIndicator } from '@/components/ClaudeUsageIndicator'
+import { UsageIndicator } from '@/components/UsageIndicator'
+import { useCodexModels } from '@/lib/codex'
 import { Composer } from '@/components/Composer'
 import { KnowledgeDialog } from '@/components/KnowledgeDialog'
 import { MessageList } from '@/components/Messages'
@@ -356,9 +357,11 @@ export default function App() {
               <h1 className="text-sm font-medium">{view === 'agents' ? t('Agents') : t('Automations')}</h1>
             )}
             <McpIndicator status={mcpState?.status ?? []} onClick={() => openSettings('mcp')} />
-            {view === 'chat' && settings && (active?.harness ?? agentHarness(agent, settings)) === 'claude-code' && (
-              <ClaudeUsageIndicator path={settings.claudePath} running={store.running} />
-            )}
+            {view === 'chat' && settings && (() => {
+              const harness = active?.harness ?? agentHarness(agent, settings)
+              if (harness === 'openai') return null
+              return <UsageIndicator key={harness} harness={harness} path={harness === 'codex' ? settings.codexPath : settings.claudePath} running={store.running} />
+            })()}
             {view === 'chat' && active && agent?.knowledge !== false && (
               <button
                 onClick={() => setKnowledgeOpen(true)}
@@ -384,7 +387,7 @@ export default function App() {
                 />
               ) : (
                 <span className="no-drag max-w-56 shrink-0 truncate rounded-md bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground">
-                  {defaultHarness(settings) === 'claude-code' ? 'Claude Code' : resolveServer(settings)?.model}
+                  {defaultHarness(settings) === 'openai' ? resolveServer(settings)?.model : CLI_NAMES[defaultHarness(settings) as keyof typeof CLI_NAMES]}
                 </span>
               )
             )}
@@ -619,15 +622,14 @@ const MCP_STATES: Record<McpState['status'][number]['state'], string> = {
   authorizing: N_('signing in')
 }
 
-const CLAUDE = 'claude-code'
 const serverValue = (id: string) => `server:${id}`
 
-/** Where an agent runs, as a provider picker value: "claude-code" or "server:<id>". */
+/** Where an agent runs, as a provider picker value: "claude-code", "codex" or "server:<id>". */
 function providerOf(settings: Settings, harness: AgentHarness, serverId?: string): string {
-  return harness === 'claude-code' ? CLAUDE : serverValue(resolveServer(settings, serverId)?.id ?? '')
+  return harness === 'openai' ? serverValue(resolveServer(settings, serverId)?.id ?? '') : harness
 }
 
-/** Per-chat provider (a model server or Claude Code) and model override. Applies to this chat only. */
+/** Per-chat provider (a model server, Claude Code or Codex) and model override. Applies to this chat only. */
 function ModelPicker({
   settings,
   chat,
@@ -643,22 +645,27 @@ function ModelPicker({
 }) {
   const { t } = useI18n()
   const harness = chat.harness ?? agentHarness(agent, settings)
-  const claude = harness === 'claude-code'
-  const server = claude ? undefined : resolveServer(settings, chat.server ?? agent?.server)
+  const server = harness === 'openai' ? resolveServer(settings, chat.server ?? agent?.server) : undefined
+  const codexModels = useCodexModels(harness === 'codex' ? settings.codexPath : undefined)
   const provider = providerOf(settings, harness, chat.server ?? agent?.server)
   const agentProvider = providerOf(settings, agentHarness(agent, settings), agent?.server)
   const remote = useServerModels(server)
 
   // The agent's model applies only where the agent runs; elsewhere the server's own default.
   const shown = chat.model || (provider === agentProvider ? agent?.model : '') || server?.model || ''
-  const options = claude ? CLAUDE_MODELS.map((m) => ({ id: m.id, label: m.label })) : remote.map((m) => ({ id: m, label: m }))
+  const options: Array<{ id: string; label: string }> =
+    harness === 'claude-code' ? [...CLAUDE_MODELS] : harness === 'codex' ? [...codexModels] : remote.map((m) => ({ id: m, label: m }))
   if (shown && !options.some((o) => o.id === shown)) options.unshift({ id: shown, label: shown })
   const trigger =
     'no-drag h-6 min-w-0 shrink gap-1 border-0 bg-muted px-2 text-xs text-muted-foreground shadow-none'
 
   /** The chat's override for a provider: none when it is where the agent runs anyway. */
   const override = (value: string): [AgentHarness | undefined, string | undefined] =>
-    value === agentProvider ? [undefined, undefined] : value === CLAUDE ? ['claude-code', undefined] : ['openai', value.slice('server:'.length)]
+    value === agentProvider
+      ? [undefined, undefined]
+      : value === 'claude-code' || value === 'codex'
+        ? [value, undefined]
+        : ['openai', value.slice('server:'.length)]
 
   return (
     <>
@@ -680,7 +687,11 @@ function ModelPicker({
               {s.name}
             </SelectItem>
           ))}
-          <SelectItem value={CLAUDE}>Claude Code</SelectItem>
+          {Object.entries(CLI_NAMES).map(([value, name]) => (
+            <SelectItem key={value} value={value}>
+              {name}
+            </SelectItem>
+          ))}
         </SelectContent>
       </Select>
       <Select

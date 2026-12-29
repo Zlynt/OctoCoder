@@ -1,30 +1,30 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Gauge, RefreshCw } from 'lucide-react'
-import type { ClaudeUsage, ClaudeUsageWindow } from '@shared/types'
+import { CLI_NAMES, type PlanUsage, type PlanUsageWindow } from '@shared/types'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 
-/** How often the numbers are read again while nothing runs (other Claude Code sessions use them too). */
+/** How often the numbers are read again while nothing runs (other sessions of the CLI use them too). */
 const REFRESH_MS = 5 * 60_000
 
 const tone = (used: number) => (used >= 95 ? 'bg-red-500' : used >= 80 ? 'bg-amber-500' : 'bg-emerald-500')
 
-/** How much of the Claude Code plan is used (as Claude's own usage page shows it): the current session and the week. */
-export function ClaudeUsageIndicator({ path, running }: { path: string; running: boolean }) {
+/** How much of a CLI's plan is used (as its own usage page shows it): the current session and the week. */
+export function UsageIndicator({ harness, path, running }: { harness: 'claude-code' | 'codex'; path: string; running: boolean }) {
+  const name_ = CLI_NAMES[harness]
   const { t } = useI18n()
-  const [usage, setUsage] = useState<ClaudeUsage>()
+  const [usage, setUsage] = useState<PlanUsage>()
   const [loading, setLoading] = useState(false)
 
   const load = useCallback(
     (force = false) => {
       setLoading(true)
-      void window.octo
-        .claudeCodeUsage(path, force)
+      void window.octo[harness === 'codex' ? 'codexUsage' : 'claudeCodeUsage'](path, force)
         .then(setUsage)
         .finally(() => setLoading(false))
     },
-    [path]
+    [harness, path]
   )
 
   // On opening, after each reply, and from time to time.
@@ -39,7 +39,7 @@ export function ClaudeUsageIndicator({ path, running }: { path: string; running:
   const session = windows.find((w) => w.kind === 'session')
   const week = windows.find((w) => w.kind === 'week' && !w.model)
   const highest = windows.length ? Math.max(...windows.map((w) => w.used)) : null
-  const name = (w: ClaudeUsageWindow) =>
+  const name = (w: PlanUsageWindow) =>
     w.kind === 'session' ? t('Current session') : w.model ? t('This week, {model}', { model: w.model }) : t('This week, all models')
   const short = [
     session && t('Session {percent}%', { percent: session.used }),
@@ -51,7 +51,7 @@ export function ClaudeUsageIndicator({ path, running }: { path: string; running:
   return (
     <DropdownMenu onOpenChange={(open) => open && load()}>
       <DropdownMenuTrigger
-        title={short ? t('Claude Code usage used: {summary}', { summary: short }) : t('Claude Code usage')}
+        title={short ? t('{name} usage used: {summary}', { name: name_, summary: short }) : t('{name} usage', { name: name_ })}
         className="no-drag flex shrink-0 items-center gap-1.5 rounded-md px-2 py-0.5 text-xs whitespace-nowrap text-muted-foreground hover:bg-accent hover:text-foreground"
       >
         <Gauge className="size-3.5" />
@@ -59,7 +59,7 @@ export function ClaudeUsageIndicator({ path, running }: { path: string; running:
         {short && <span className="@max-4xl:hidden">{short}</span>}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-72">
-        <DropdownMenuLabel>{t('Claude Code usage')}</DropdownMenuLabel>
+        <DropdownMenuLabel>{t('{name} usage', { name: name_ })}</DropdownMenuLabel>
         {windows.map((w) => (
           <div key={`${w.kind}-${w.model ?? ''}`} className="space-y-1 px-2 py-1.5 text-xs">
             <div className="flex justify-between gap-3">

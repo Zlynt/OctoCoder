@@ -183,6 +183,10 @@ export interface Chat {
   automationId?: string
   /** Claude Code session to resume, for agents that use the Claude Code harness. */
   claudeSessionId?: string
+  /** Codex thread to resume, for agents that use the Codex harness. */
+  codexThreadId?: string
+  /** Hash of the instructions the Codex thread last received: it keeps them, so changes are sent again. */
+  codexInstructions?: string
   /** Thinking effort for this chat's replies. */
   effort?: ThinkingEffort
   /** Model for this chat's replies; the agent's / default model when unset. */
@@ -309,7 +313,7 @@ export interface ModelServer {
 export interface Settings {
   /** The model servers agents can run on. */
   servers: ModelServer[]
-  /** Server for agents and chats that do not choose one; CLAUDE_CODE_ID makes Claude Code the default. */
+  /** Server for agents and chats that do not choose one; CLAUDE_CODE_ID or CODEX_ID makes that CLI the default. */
   defaultServerId: string
   temperature: number
   /**
@@ -355,7 +359,9 @@ export interface Settings {
   webhookPort: number
   /** Path to the Claude Code CLI; "claude" (from PATH) when empty. */
   claudePath: string
-  /** When Claude Code reaches its usage limit, wait for the reset and go on by itself. */
+  /** Path to the Codex CLI; "codex" (from PATH) when empty. */
+  codexPath: string
+  /** When Claude Code or Codex reaches its usage limit, wait for the reset and go on by itself. */
   claudeAutoContinue: boolean
   /** Check for new versions every few hours and download them; they install when the app quits or restarts. */
   autoUpdate: boolean
@@ -365,10 +371,13 @@ export interface Settings {
 
 /** defaultServerId when Claude Code is the default; never a model server's id. */
 export const CLAUDE_CODE_ID = 'claude-code'
+/** defaultServerId when Codex is the default. */
+export const CODEX_ID = 'codex'
 
 /** What runs agents that choose neither a harness nor a server. */
 export function defaultHarness(settings: Pick<Settings, 'defaultServerId'>): AgentHarness {
-  return settings.defaultServerId === CLAUDE_CODE_ID ? 'claude-code' : 'openai'
+  const id = settings.defaultServerId
+  return id === CLAUDE_CODE_ID ? 'claude-code' : id === CODEX_ID ? 'codex' : 'openai'
 }
 
 /** What runs an agent: its own harness, a model server when it names one, else the default. */
@@ -376,15 +385,15 @@ export function agentHarness(agent: Pick<AgentDefinition, 'harness' | 'server'> 
   return agent?.harness ?? (agent?.server ? 'openai' : defaultHarness(settings))
 }
 
-/** Whether the Claude Code CLI answers (`claude --version`). */
-export interface ClaudeCodeStatus {
+/** Whether a CLI (Claude Code, Codex) answers to `--version`. */
+export interface CliStatus {
   ok: boolean
   version?: string
   error?: string
 }
 
-/** One limit of the Claude Code plan. */
-export interface ClaudeUsageWindow {
+/** One limit of a CLI's plan. */
+export interface PlanUsageWindow {
   kind: 'session' | 'week'
   /** Set on a weekly limit that counts one model only. */
   model?: string
@@ -394,8 +403,8 @@ export interface ClaudeUsageWindow {
   resets?: string
 }
 
-export interface ClaudeUsage {
-  windows: ClaudeUsageWindow[]
+export interface PlanUsage {
+  windows: PlanUsageWindow[]
   /** Why there are no numbers. */
   error?: string
 }
@@ -419,7 +428,7 @@ export function serverIdFor(name: string, taken: string[]): string {
       .replace(/^-+|-+$/g, '')
       .slice(0, 32) || 'server'
   let id = base
-  for (let n = 2; taken.includes(id) || id === CLAUDE_CODE_ID; n++) id = `${base}-${n}`
+  for (let n = 2; taken.includes(id) || id === CLAUDE_CODE_ID || id === CODEX_ID; n++) id = `${base}-${n}`
   return id
 }
 
@@ -459,8 +468,17 @@ export const BUDGET_FIELDS: { key: keyof Budget; label: string; hint: string }[]
   { key: 'minutes', label: 'Max minutes', hint: 'not counting waits for you' }
 ]
 
-/** What runs an agent's turns: the OpenAI-compatible server, or the Claude Code CLI. */
-export type AgentHarness = 'openai' | 'claude-code'
+/** What runs an agent's turns: the OpenAI-compatible server, or the Claude Code or Codex CLI. */
+export type AgentHarness = 'openai' | 'claude-code' | 'codex'
+
+/** How a CLI harness is called in the interface. */
+export const CLI_NAMES = { 'claude-code': 'Claude Code', codex: 'Codex' } as const
+
+/** A model a CLI offers. */
+export interface CliModel {
+  id: string
+  label: string
+}
 
 /** Models offered for the Claude Code harness (any other id typed in an agent file also works). */
 export const CLAUDE_MODELS = [
@@ -481,7 +499,7 @@ export interface AgentDefinition {
   /** What the agent is for. Shown to other agents that can delegate to it. */
   description: string
   systemPrompt: string
-  /** Overrides the default model (the server's own, or Claude Code's). */
+  /** Overrides the default model (the server's own, or the CLI's). */
   model?: string
   /** Model server id (harness "openai"); the default server when unset or gone. */
   server?: string
@@ -509,13 +527,13 @@ export interface AgentDefinition {
   /** Add AGENTS.md files from the workspace to the system prompt (default true). */
   readAgentsMd?: boolean
   /**
-   * "claude-code" runs the agent through the Claude Code CLI, which uses its own built-in tools
-   * (OctoCoder tools, MCP servers and delegation are not available). Default "openai".
+   * "claude-code" runs the agent through the Claude Code CLI, which uses its own built-in tools,
+   * plus OctoCoder's tools, MCP servers and delegation; "codex" does the same with the Codex CLI. Default "openai".
    */
   harness?: AgentHarness
   /** Default thinking effort for this agent's chats; a chat can override it. */
   effort?: ThinkingEffort
-  /** Claude Code harness: how it handles tools that need permission (default "acceptEdits"). */
+  /** CLI harnesses: what the CLI's own tools may do without asking (default "default"). Codex: see codexPolicy. */
   permissionMode?: ClaudePermissionMode
 }
 
@@ -805,9 +823,15 @@ export interface OctoApi {
   setSettings(patch: Partial<Settings>): Promise<Settings>
   listModels(connection: { baseUrl: string; apiKey: string }): Promise<string[]>
   /** Runs `<path> --version` (empty path: "claude" from PATH). */
-  claudeCodeStatus(path: string): Promise<ClaudeCodeStatus>
+  claudeCodeStatus(path: string): Promise<CliStatus>
+  /** Runs `<path> --version` (empty path: "codex" from PATH). */
+  codexStatus(path: string): Promise<CliStatus>
+  /** The models Codex offers; empty when it cannot be asked. */
+  codexModels(path: string): Promise<CliModel[]>
+  /** What is used of the Codex plan; a recent reading is reused unless `force`. */
+  codexUsage(path: string, force?: boolean): Promise<PlanUsage>
   /** What is used of the Claude Code plan; a recent reading is reused unless `force`. */
-  claudeCodeUsage(path: string, force?: boolean): Promise<ClaudeUsage>
+  claudeCodeUsage(path: string, force?: boolean): Promise<PlanUsage>
   getToolsState(): Promise<ToolsState>
   reloadTools(): Promise<void>
   restoreDefaultTools(): Promise<void>

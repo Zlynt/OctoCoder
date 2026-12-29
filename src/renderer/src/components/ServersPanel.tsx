@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { CheckCircle2, ChevronRight, Loader2, MoreHorizontal, PlugZap, Plus, Star, Trash2, XCircle } from 'lucide-react'
-import { CLAUDE_CODE_ID, CLAUDE_MODELS, type ClaudeCodeStatus, type ModelServer } from '@shared/types'
+import { CLAUDE_CODE_ID, CLAUDE_MODELS, CODEX_ID, type CliModel, type CliStatus, type ModelServer } from '@shared/types'
+import { useCodexModels } from '@/lib/codex'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -60,9 +61,12 @@ interface Props {
   /** Path to the Claude Code CLI ("" = "claude" from PATH). */
   claudePath: string
   onClaudePathChange: (path: string) => void
+  /** Path to the Codex CLI ("" = "codex" from PATH). */
+  codexPath: string
+  onCodexPathChange: (path: string) => void
 }
 
-export function ServersPanel({ servers, defaultServerId, onChange, claudePath, onClaudePathChange }: Props) {
+export function ServersPanel({ servers, defaultServerId, onChange, claudePath, onClaudePathChange, codexPath, onCodexPathChange }: Props) {
   const { t } = useI18n()
   const [probes, setProbes] = useState<Record<string, Probe>>({})
   // Open for editing: a single server, or one just added.
@@ -111,17 +115,9 @@ export function ServersPanel({ servers, defaultServerId, onChange, claudePath, o
     onChange(rest, defaultServerId === id ? (rest[0]?.id ?? '') : defaultServerId)
   }
 
-  // Claude Code: checked once now, and again when its path changes (after a pause in typing).
-  const [claude, setClaude] = useState<ClaudeCodeStatus | 'checking'>('checking')
-  const checkClaude = (path: string) => {
-    setClaude('checking')
-    void window.octo.claudeCodeStatus(path).then(setClaude, () => setClaude({ ok: false, error: t('Could not run it') }))
-  }
-  useEffect(() => {
-    const timer = setTimeout(() => checkClaude(claudePath), 600)
-    return () => clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [claudePath])
+  const [claude, checkClaude] = useCliStatus('claudeCodeStatus', claudePath)
+  const [codex, checkCodex] = useCliStatus('codexStatus', codexPath)
+  const codexModels = useCodexModels(codex !== 'checking' && codex.ok ? codexPath : undefined)
 
   return (
     <div className="space-y-3">
@@ -150,15 +146,33 @@ export function ServersPanel({ servers, defaultServerId, onChange, claudePath, o
             onRemove={() => remove(server.id)}
           />
         ))}
-        <ClaudeCodeRow
+        <CliRow
+          name="Claude Code"
+          command="claude"
+          description={t('Runs agents through the Claude Code CLI, with its own tools and your Claude sign-in. Pick it per agent (“Runs on”), per chat next to the model, or make it the default.')}
+          models={CLAUDE_MODELS}
           status={claude}
           path={claudePath}
           isDefault={defaultServerId === CLAUDE_CODE_ID}
           open={open.has(CLAUDE_CODE_ID)}
           onToggle={() => toggle(CLAUDE_CODE_ID)}
           onPathChange={onClaudePathChange}
-          onTest={() => checkClaude(claudePath)}
+          onTest={checkClaude}
           onMakeDefault={() => onChange(servers, CLAUDE_CODE_ID)}
+        />
+        <CliRow
+          name="Codex"
+          command="codex"
+          description={t('Runs agents through the Codex CLI, with its own tools and your ChatGPT sign-in or API key (run “codex login” once). Pick it per agent (“Runs on”), per chat next to the model, or make it the default.')}
+          models={codexModels}
+          status={codex}
+          path={codexPath}
+          isDefault={defaultServerId === CODEX_ID}
+          open={open.has(CODEX_ID)}
+          onToggle={() => toggle(CODEX_ID)}
+          onPathChange={onCodexPathChange}
+          onTest={checkCodex}
+          onMakeDefault={() => onChange(servers, CODEX_ID)}
         />
       </div>
     </div>
@@ -322,8 +336,12 @@ function ServerRow({ server, probe, isDefault, open, canRemove, onToggle, onChan
   )
 }
 
-interface ClaudeRowProps {
-  status: ClaudeCodeStatus | 'checking'
+interface CliRowProps {
+  name: string
+  command: string
+  description: string
+  models: ReadonlyArray<CliModel>
+  status: CliStatus | 'checking'
   path: string
   isDefault: boolean
   open: boolean
@@ -333,8 +351,8 @@ interface ClaudeRowProps {
   onMakeDefault: () => void
 }
 
-/** Claude Code, listed with the servers: agents can run on it too, and it can be the default. */
-function ClaudeCodeRow({ status, path, isDefault, open, onToggle, onPathChange, onTest, onMakeDefault }: ClaudeRowProps) {
+/** A CLI, listed with the servers: agents can run on it too, and it can be the default. */
+function CliRow({ name, command, description, models, status, path, isDefault, open, onToggle, onPathChange, onTest, onMakeDefault }: CliRowProps) {
   const { t } = useI18n()
   const working = status !== 'checking' && status.ok
   const probe: Probe =
@@ -346,7 +364,7 @@ function ClaudeCodeRow({ status, path, isDefault, open, onToggle, onPathChange, 
         <button className="flex min-w-0 flex-1 items-center gap-2.5 text-left" onClick={onToggle} aria-expanded={open}>
           <ChevronRight className={cn('size-4 shrink-0 text-muted-foreground transition-transform', open && 'rotate-90')} />
           <StatusDot probe={probe} />
-          <span className={cn('truncate text-sm font-medium', !working && 'text-muted-foreground')}>Claude Code</span>
+          <span className={cn('shrink-0 text-sm font-medium', !working && 'text-muted-foreground')}>{name}</span>
           {isDefault && (
             <Badge variant="secondary" className="shrink-0 gap-1 px-1.5 py-0 text-[11px]">
               <Star className="size-3" /> {t('Default')}
@@ -356,7 +374,7 @@ function ClaudeCodeRow({ status, path, isDefault, open, onToggle, onPathChange, 
             {status === 'checking'
               ? t('Checking…')
               : working
-                ? [status.version && `v${status.version}`, CLAUDE_MODELS.map((m) => m.label).join(', ')].filter(Boolean).join(' · ')
+                ? [status.version && `v${status.version}`, models.map((m) => m.label).join(', ')].filter(Boolean).join(' · ')
                 : t('Not found')}
           </span>
         </button>
@@ -373,7 +391,7 @@ function ClaudeCodeRow({ status, path, isDefault, open, onToggle, onPathChange, 
             <DropdownMenuItem
               onSelect={onMakeDefault}
               disabled={isDefault || !working}
-              title={working ? undefined : t('Claude Code has to work first')}
+              title={working ? undefined : t('{name} has to work first', { name })}
             >
               <Star /> {t('Make default')}
             </DropdownMenuItem>
@@ -384,15 +402,15 @@ function ClaudeCodeRow({ status, path, isDefault, open, onToggle, onPathChange, 
       {open && (
         <div className="space-y-3 px-3 pb-3 pl-9">
           <p className="text-xs text-muted-foreground">
-            {t('Runs agents through the Claude Code CLI, with its own tools and your Claude sign-in. Pick it per agent (“Runs on”), per chat next to the model, or make it the default.')}
+            {description}
           </p>
           <div className="space-y-1.5">
-            <Label htmlFor="claude-path">{t('Path to claude (empty = “claude” from PATH)')}</Label>
+            <Label htmlFor={`${command}-path`}>{t('Path to {command} (empty = “{command}” from PATH)', { command })}</Label>
             <div className="flex gap-2">
               <Input
-                id="claude-path"
+                id={`${command}-path`}
                 className="font-mono text-xs"
-                placeholder="claude"
+                placeholder={command}
                 value={path}
                 spellCheck={false}
                 onChange={(e) => onPathChange(e.target.value)}
@@ -406,14 +424,14 @@ function ClaudeCodeRow({ status, path, isDefault, open, onToggle, onPathChange, 
             (status.ok ? (
               <p className="flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400">
                 <CheckCircle2 className="size-3.5" />
-                {status.version ? t('Claude Code {version} is ready.', { version: status.version }) : t('Claude Code is ready.')}
+                {status.version ? t('{name} {version} is ready.', { name, version: status.version }) : t('{name} is ready.', { name })}
               </p>
             ) : (
               <ProbeResult probe={probe} />
             ))}
           {working && (
             <div className="flex flex-wrap gap-1.5">
-              {CLAUDE_MODELS.map((m) => (
+              {models.map((m) => (
                 <Badge key={m.id} variant="outline" className="font-mono text-[11px] font-normal" title={m.id}>
                   {m.label}
                 </Badge>
@@ -424,4 +442,20 @@ function ClaudeCodeRow({ status, path, isDefault, open, onToggle, onPathChange, 
       )}
     </div>
   )
+}
+
+/** Whether a CLI runs: checked once now, and again when its path changes (after a pause in typing). */
+function useCliStatus(method: 'claudeCodeStatus' | 'codexStatus', path: string): [CliStatus | 'checking', () => void] {
+  const { t } = useI18n()
+  const [status, setStatus] = useState<CliStatus | 'checking'>('checking')
+  const check = () => {
+    setStatus('checking')
+    void window.octo[method](path).then(setStatus, () => setStatus({ ok: false, error: t('Could not run it') }))
+  }
+  useEffect(() => {
+    const timer = setTimeout(check, 600)
+    return () => clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path])
+  return [status, check]
 }

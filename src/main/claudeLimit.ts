@@ -1,6 +1,6 @@
-// Waiting out the Claude Code usage limit (Settings → Servers → "Continue after the usage limit resets").
+// Waiting out the Claude Code or Codex usage limit (Settings → Servers → "Continue after the usage limit resets").
 
-/** A Claude Code run that ended because the plan's limit was reached. */
+/** A Claude Code or Codex run that ended because the plan's limit was reached. */
 export class UsageLimitError extends Error {
   constructor(
     message: string,

@@ -11,7 +11,8 @@ import { SkillStore } from './skills'
 import { DEFAULT_BUDGET } from './loopGuard'
 import { ChatStore, SettingsStore } from './store'
 import { listModels } from './llm'
-import { claudeCodeStatus } from './claudeCode'
+import { cliStatus } from './claudeCode'
+import { codexModels, codexUsage } from './codex'
 import { claudeCodeUsage } from './claudeUsage'
 import { expandHome, type Tool } from './tools'
 import { McpManager } from './mcp'
@@ -82,6 +83,7 @@ const DEFAULT_SETTINGS: Settings = {
   defaultAgentId: 'octocoder',
   webhookPort: 4777,
   claudePath: '',
+  codexPath: '',
   claudeAutoContinue: false,
   autoUpdate: true,
   setupComplete: false
@@ -391,7 +393,10 @@ function registerIpc(): void {
     }
     return next
   })
-  handle('claude:status', (_e, command: string) => claudeCodeStatus(String(command ?? '')))
+  handle('claude:status', (_e, command: string) => cliStatus(String(command ?? ''), 'claude'))
+  handle('codex:status', (_e, command: string) => cliStatus(String(command ?? ''), 'codex'))
+  handle('codex:models', (_e, command: string) => codexModels(String(command ?? '')))
+  handle('codex:usage', (_e, command: string) => codexUsage(String(command ?? '')))
   handle('claude:usage', (_e, command: string, force?: boolean) => claudeCodeUsage(String(command ?? ''), !!force))
   handle('models:list', (_e, connection: { baseUrl: string; apiKey: string }) => listModels(connection))
 

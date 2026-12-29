@@ -6,7 +6,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { PERMISSION_TOOL } from './permissionServer'
-import type { ClaudeCodeStatus } from '@shared/types'
+import type { CliStatus } from '@shared/types'
 
 export interface ClaudeCodeOptions {
   /** Path or name of the CLI; defaults to "claude". */
@@ -169,17 +169,18 @@ export function blockText(content: ClaudeBlock['content']): string {
   return (content ?? []).map((c) => c.text ?? '').join('\n')
 }
 
-/** Whether the Claude Code CLI runs: `<command> --version`, e.g. "2.4.1 (Claude Code)". */
-export function claudeCodeStatus(command: string): Promise<ClaudeCodeStatus> {
+/** Whether a CLI runs: `<command> --version`, e.g. "2.4.1 (Claude Code)" or "codex-cli 0.180.0". */
+export function cliStatus(command: string, fallback: 'claude' | 'codex'): Promise<CliStatus> {
+  const bin = command.trim() || fallback
   return new Promise((resolve) => {
-    execFile(command.trim() || 'claude', ['--version'], { timeout: 15000, env: process.env }, (err, stdout, stderr) => {
+    execFile(bin, ['--version'], { timeout: 15000, env: process.env }, (err, stdout, stderr) => {
       if (err) {
         const code = (err as NodeJS.ErrnoException).code
         resolve({
           ok: false,
           error:
             code === 'ENOENT'
-              ? `"${command.trim() || 'claude'}" was not found. Install Claude Code, or set the full path to it.`
+              ? `"${bin}" was not found. Install ${fallback === 'claude' ? 'Claude Code' : 'Codex'}, or set the full path to it.`
               : (String(stderr).trim() || err.message).split('\n')[0]
         })
         return

@@ -14,6 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import {
   CLAUDE_MODELS,
   CLAUDE_PERMISSION_MODES,
+  CLI_NAMES,
   DEFAULT_QUESTION_TIMEOUT,
   THINKING_EFFORTS,
   type ThinkingEffort
@@ -21,6 +22,7 @@ import {
 import { cn } from '@/lib/utils'
 import { useServerModels } from '@/lib/servers'
 import { EFFORT_NAMES, N_, t, useI18n } from '@/lib/i18n'
+import { useCodexModels } from '@/lib/codex'
 
 interface Props {
   state: AgentsState | null
@@ -210,16 +212,19 @@ function AgentEditor({
     setDraft((d) => ({ ...d, [key]: value }))
   }
   const dirty = JSON.stringify(draft) !== JSON.stringify(agent)
-  // Where the agent runs: "claude-code", "server:<id>", or "default" (whatever the default server is).
-  const runsOn = draft.harness === 'claude-code' ? 'claude-code' : draft.server ? `server:${draft.server}` : 'default'
-  // What actually runs it: "default" follows Settings → Servers, which may be Claude Code.
-  const claude = agentHarness(draft, settings) === 'claude-code'
+  // Where the agent runs: "claude-code", "codex", "server:<id>", or "default" (whatever the default server is).
+  const runsOn = draft.harness === 'claude-code' || draft.harness === 'codex' ? draft.harness : draft.server ? `server:${draft.server}` : 'default'
+  // What actually runs it: "default" follows Settings → Servers, which may be a CLI.
+  const harness = agentHarness(draft, settings)
+  const cli = harness === 'openai' ? undefined : CLI_NAMES[harness]
+  const codexModels = useCodexModels(harness === 'codex' ? settings.codexPath : undefined)
+  const cliModels: ReadonlyArray<{ id: string; label: string }> = harness === 'codex' ? codexModels : CLAUDE_MODELS
   const setRunsOn = (value: string) => {
     setSaved(false)
     setDraft((d) => {
       const next = {
         ...d,
-        harness: value === 'claude-code' ? ('claude-code' as const) : undefined,
+        harness: value === 'claude-code' ? ('claude-code' as const) : value === 'codex' ? ('codex' as const) : undefined,
         server: value.startsWith('server:') ? value.slice('server:'.length) : undefined
       }
       // A model belongs to where it runs.
@@ -227,7 +232,7 @@ function AgentEditor({
       return { ...next, model: same ? d.model : undefined }
     })
   }
-  const server = claude ? undefined : resolveServer(settings, draft.server)
+  const server = cli ? undefined : resolveServer(settings, draft.server)
   const serverModels = useServerModels(server)
 
   const save = async () => {
@@ -321,7 +326,7 @@ function AgentEditor({
             <SelectContent>
               <SelectItem value="default">
                 {t('Default server ({name})', {
-                  name: defaultHarness(settings) === 'claude-code' ? 'Claude Code' : (resolveServer(settings)?.name ?? '—')
+                  name: CLI_NAMES[defaultHarness(settings) as keyof typeof CLI_NAMES] ?? resolveServer(settings)?.name ?? '—'
                 })}
               </SelectItem>
               {settings.servers.map((s) => (
@@ -333,12 +338,16 @@ function AgentEditor({
               {draft.server && !settings.servers.some((s) => s.id === draft.server) && (
                 <SelectItem value={`server:${draft.server}`}>{t('{id} (not found: uses the default server)', { id: draft.server })}</SelectItem>
               )}
-              <SelectItem value="claude-code">Claude Code</SelectItem>
+              {Object.entries(CLI_NAMES).map(([value, name]) => (
+                <SelectItem key={value} value={value}>
+                  {name}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </Field>
-        {claude && (
-          <Field label={t('Claude Code permissions')}>
+        {cli && (
+          <Field label={t('{name} permissions', { name: cli })}>
             <Select
               value={draft.permissionMode ?? 'default'}
               onValueChange={(v) => set('permissionMode', v === 'default' ? undefined : (v as AgentDefinition['permissionMode']))}
@@ -356,13 +365,15 @@ function AgentEditor({
             </Select>
           </Field>
         )}
-        {claude && (
+        {cli && (
           <p className="text-xs text-muted-foreground sm:col-span-2">
-            {t("Claude Code runs the turns in the workspace folder, with its own tools plus OctoCoder's tools and MCP servers. Tools that need permission ask you in the chat; the mode below changes what needs asking for Claude Code's own tools.")}
+            {harness === 'codex'
+              ? t("Codex runs the turns in the workspace folder, in its sandbox, with its own tools plus OctoCoder's tools and MCP servers. default: reads freely, asks before edits and anything else. acceptEdits: edits and sandboxed commands in the workspace run without asking. plan: read-only, never asks. bypassPermissions: no sandbox, never asks.")
+              : t("Claude Code runs the turns in the workspace folder, with its own tools plus OctoCoder's tools and MCP servers. Tools that need permission ask you in the chat; the mode below changes what needs asking for Claude Code's own tools.")}
           </p>
         )}
         <Field label={t('Model')}>
-          {claude ? (
+          {cli ? (
             <Select
               value={draft.model || '__default'}
               onValueChange={(v) => set('model', v === '__default' ? undefined : v)}
@@ -371,13 +382,13 @@ function AgentEditor({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="__default">{t('Claude Code default')}</SelectItem>
-                {CLAUDE_MODELS.map((m) => (
+                <SelectItem value="__default">{t('{name} default', { name: cli })}</SelectItem>
+                {cliModels.map((m) => (
                   <SelectItem key={m.id} value={m.id}>
                     {m.label}
                   </SelectItem>
                 ))}
-                {draft.model && !CLAUDE_MODELS.some((m) => m.id === draft.model) && (
+                {draft.model && !cliModels.some((m) => m.id === draft.model) && (
                   <SelectItem value={draft.model}>{draft.model}</SelectItem>
                 )}
               </SelectContent>
@@ -455,7 +466,7 @@ function AgentEditor({
             onCheckedChange={(v) => set('readAgentsMd', v ? undefined : false)}
           />
         </div>
-        {!claude && (
+        {!cli && (
           <div className="space-y-1.5 sm:col-span-2">
             <Label>{t('Limits per reply')}</Label>
             <p className="text-xs text-muted-foreground">
@@ -464,7 +475,7 @@ function AgentEditor({
             <BudgetFields value={draft.budget ?? {}} inherited={settings.budget} onChange={(b) => set('budget', Object.keys(b).length ? b : undefined)} />
           </div>
         )}
-        {!claude && (
+        {!cli && (
           <div className="flex items-center justify-between gap-4 rounded-md border p-3 sm:col-span-2">
             <div className="space-y-0.5">
               <Label>{t('Summarize when a limit is reached')}</Label>
@@ -525,7 +536,7 @@ function AgentEditor({
           isNew={!!isNew}
           enabled={draft.memory !== false}
           onEnabledChange={(v) => set('memory', v ? undefined : false)}
-          readOnly={claude}
+          readOnly={harness === 'claude-code'}
         />
         <div className="flex items-center justify-between rounded-lg border p-3 sm:col-span-2">
           <div>

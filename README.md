@@ -8,7 +8,7 @@
   <strong>A desktop app where AI agents work together, on your own local model.</strong><br>
   A team of agents (engineer, tech lead, product owner and more) that delegate to each other and
   work in your folders with tools, MCP servers and automations, all talking to an OpenAI-compatible
-  server you run yourself, or to Claude Code.
+  server you run yourself, or to Claude Code or Codex.
 </p>
 
 <p align="center">
@@ -309,10 +309,29 @@ Servers → Claude Code if `claude` isn't on your PATH.
   for any other agent. In `plan` mode only read-only tools are offered; `bypassPermissions` never asks.
 - For Claude Code's own tools, set `permissionMode` (`default`, `acceptEdits` (default), `plan` or
   `bypassPermissions`) to control what it may do unattended.
-- **Usage limit:** with *Continue after the Claude Code usage limit resets* (Settings → Servers), a run that hits
+- **Usage limit:** with *Continue after the Claude Code or Codex usage limit resets* (Settings → Servers), a run that hits
   the limit waits for the reset and then carries on in the same session. Stop gives up. The app must stay open.
 - `model` is passed to Claude Code (empty = its default); `temperature` and the budget are ignored.
   The agent's prompt is appended to Claude Code's system prompt. Chat titles use the first message.
+
+**Codex harness:** set `harness: codex` on an agent (or pick **Codex** on the Agents page, or next to the model in a
+chat) to run its turns through the [Codex CLI](https://developers.openai.com/codex/cli). Install it and sign in once
+with `codex login`; set its path in Settings → Servers → Codex if `codex` isn't on your PATH. It works like the Claude
+Code harness: the same OctoCoder tools, MCP servers, memory and delegation, approvals in the chat, images, thinking
+effort, compaction, undo, and continuing after the usage limit. The differences:
+- OctoCoder talks to `codex app-server` (tested with Codex 0.180.0). The session is resumed on the next message.
+- The models offered are the ones Codex lists for your account.
+- `permissionMode` sets Codex's sandbox and approval policy, which apply to its own commands and edits:
+
+  | `permissionMode` | Sandbox | Asks you |
+  | --- | --- | --- |
+  | `default` | read-only | before edits, and when a command needs more than the sandbox allows |
+  | `acceptEdits` | workspace-write | when a command needs more (outside the workspace, network) |
+  | `plan` | read-only | never; nothing can be changed |
+  | `bypassPermissions` | none | never |
+
+- Your `~/.codex/config.toml` still applies, including its own MCP servers. OctoCoder turns off Codex's memories and
+  its `AGENTS.md` loading (OctoCoder handles both), and its sub-agents when the agent has agents to delegate to.
 
 **AGENTS.md:** every turn, the agent reads `AGENTS.md` from its workspace folder and from each
 parent folder up to the repository root (the folder that contains `.git`). Outside a repository,

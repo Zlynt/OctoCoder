@@ -32,7 +32,7 @@ export interface ExtraToolResult {
 }
 
 interface Registration {
-  handler: PermissionHandler
+  handler?: PermissionHandler
   extra?: ExtraTools
 }
 
@@ -83,13 +83,13 @@ async function rpc({ handler, extra }: Registration, msg: any): Promise<unknown 
         serverInfo: { name: 'octocoder-permissions', version: '1.0.0' }
       })
     case 'tools/list':
-      return reply({ tools: [TOOL_DEF, ...(extra?.tools ?? [])] })
+      return reply({ tools: [...(handler ? [TOOL_DEF] : []), ...(extra?.tools ?? [])] })
     case 'ping':
       return reply({})
     case 'tools/call': {
       const args = msg.params?.arguments ?? {}
       const name = String(msg.params?.name ?? '')
-      if (name !== TOOL_DEF.name) {
+      if (name !== TOOL_DEF.name || !handler) {
         if (!extra?.tools.some((t) => t.name === name)) return reply({ content: [{ type: 'text', text: `Unknown tool: ${name}` }], isError: true })
         try {
           const result = await extra.call(name, args)
@@ -146,19 +146,21 @@ function startServer(): Promise<number> {
 }
 
 /**
- * Registers a handler for one Claude Code run. Returns the `--mcp-config` JSON to pass to the CLI
- * and a function that unregisters the handler.
+ * Registers one CLI run. Returns the server's URL, the `--mcp-config` JSON to pass to Claude Code and a
+ * function that unregisters the run. Codex asks for approval itself, so it registers no handler.
  */
 export async function registerPermissionHandler(
-  handler: PermissionHandler,
+  handler: PermissionHandler | undefined,
   extra?: ExtraTools
-): Promise<{ mcpConfig: string; dispose: () => void }> {
+): Promise<{ url: string; mcpConfig: string; dispose: () => void }> {
   const port = await startServer()
   const token = randomBytes(24).toString('hex')
   handlers.set(token, { handler, extra })
+  const url = `http://127.0.0.1:${port}/mcp/${token}`
   return {
+    url,
     mcpConfig: JSON.stringify({
-      mcpServers: { [PERMISSION_SERVER_NAME]: { type: 'http', url: `http://127.0.0.1:${port}/mcp/${token}` } }
+      mcpServers: { [PERMISSION_SERVER_NAME]: { type: 'http', url } }
     }),
     dispose: () => void handlers.delete(token)
   }
