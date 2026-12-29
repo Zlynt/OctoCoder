@@ -1,5 +1,5 @@
 // Claude Code harness: runs a turn through the `claude` CLI in headless mode instead of the
-// OpenAI-compatible server. Claude Code runs its own agent loop and built-in tools in the agent's
+// OpenAI-compatible server. Claude Code runs its own agent loop in the agent's
 // workspace; we stream its JSON events (see ChatEngine.loopClaudeCode) and resume its session
 // on the next message.
 
@@ -16,11 +16,9 @@ export interface ClaudeCodeOptions {
   /** Images sent with the prompt (base64). They go in as image blocks, so the model sees them directly. */
   images?: Array<{ mimeType: string; data: string }>
   /** Built-in tools Claude Code may not use (e.g. its own sub-agents). */
-  disallowedTools?: string[]
   /** Appended to Claude Code's own system prompt. */
   systemPrompt?: string
   model?: string
-  permissionMode?: string
   /** MCP config JSON for the permission-prompt server; when set, permission requests go to it. */
   permissionMcpConfig?: string
   /** low | medium | high | xhigh | max; omitted = Claude Code's default. */
@@ -79,12 +77,16 @@ export async function* streamClaudeCode(opts: ClaudeCodeOptions): AsyncGenerator
     '--input-format', opts.images?.length ? 'stream-json' : 'text',
     '--verbose',
     '--include-partial-messages',
-    '--permission-mode', opts.permissionMode || 'default'
+    // Claude Code works only through OctoCoder's tools: none of its own, no skills, and no MCP servers but the
+    // one passed here. What may run is decided by OctoCoder (see the agent's permissionMode in ChatEngine).
+    '--tools', '',
+    '--strict-mcp-config',
+    '--disable-slash-commands',
+    '--permission-mode', 'default'
   ]
   if (opts.permissionMcpConfig) {
     args.push('--mcp-config', opts.permissionMcpConfig, '--permission-prompt-tool', PERMISSION_TOOL)
   }
-  if (opts.disallowedTools?.length) args.push('--disallowedTools', opts.disallowedTools.join(','))
   if (opts.effort) args.push('--effort', opts.effort)
   if (opts.model) args.push('--model', opts.model)
   if (opts.systemPrompt?.trim()) args.push('--append-system-prompt', opts.systemPrompt)

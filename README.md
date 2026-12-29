@@ -209,7 +209,7 @@ The agent can look at pictures from three places:
   You can send images without any text. Click a thumbnail in the chat to enlarge it. Rewinding to a message puts its
   images back in the box.
 - **Files on your computer:** `read_file` returns an image file as a picture instead of failing on binary content.
-  Ask the agent to look at `./screenshots/bug.png`. (Claude Code agents use Claude Code's own Read tool, which does the same.)
+  Ask the agent to look at `./screenshots/bug.png`. (Claude Code and Codex agents use `read_file` too.)
 - **Tools and MCP servers:** an image in an MCP tool result (for example a screenshot from a browser or design server)
   is shown on the tool's card and sent to the model. Your own tools can return `{ text, images: [{ data: <base64> }] }`
   (see `resources/default-tools/README.md`).
@@ -294,21 +294,27 @@ against the README, AGENTS.md, specs and tickets).
 run its turns through the [Claude Code](https://claude.com/claude-code) CLI instead of the
 OpenAI-compatible server. Claude Code must be installed and signed in; set its path in Settings →
 Servers → Claude Code if `claude` isn't on your PATH.
-- Claude Code runs its own agent loop and built-in tools in the agent's workspace folder. Its text,
-  thinking and tool calls appear in the chat (tool cards are display-only). The Claude Code session is
-  resumed on each message.
+- Claude Code runs its own agent loop in the agent's workspace folder. Its text, thinking and tool calls appear in
+  the chat. The Claude Code session is resumed on each message.
+- **Claude Code only uses OctoCoder's tools.** Its own tools (`Read`, `Edit`, `Bash`, web search, sub-agents and the
+  rest) and its skills are switched off, so reading, editing and commands go through `read_file`, `edit_file`,
+  `write_file`, `run_command` and the rest of the agent's `tools` list, with the same tool settings, approvals and undo
+  as other agents. What Claude Code can do is therefore what the agent's `tools` allow. MCP servers configured in
+  Claude Code itself are not loaded: add them to OctoCoder instead.
+- `permissionMode`, for Claude Code and Codex agents:
+
+  | `permissionMode` | Effect |
+  | --- | --- |
+  | `default` | the tool settings decide what asks |
+  | `acceptEdits` | `edit_file` and `write_file` don't ask for files in the workspace |
+  | `plan` | only read-only tools are offered |
+  | `bypassPermissions` | never asks |
+
 - **Delegation works like for any other agent:** the agents in `agents:` are served to Claude Code as tools
   (`mcp__octo__agent__<id>`). The delegated agent runs in its own chat, nested under this one, with an Open chat link
   on the card, and it can use any harness. The same limits apply (3 agents deep, no loops, an agent may call a fresh
-  copy of itself), and delegating runs without asking unless the agent's `toolApproval` says `ask`. When an agent has
-  delegates, Claude Code's own built-in sub-agent tool (`Task`/`Agent`) is switched off, so sub-agents are always
-  these chats. Not offered while `permissionMode` is `plan`. Without `agents:`, Claude Code's own sub-agents stay
-  available (shown as plain tool cards).
-- **OctoCoder's tools and MCP servers** are served to Claude Code too (`mcp__octo__<name>`), next to its own,
-  so it can use the browser, for example. The agent's `tools` list, the tool settings and `toolApproval` apply as
-  for any other agent. In `plan` mode only read-only tools are offered; `bypassPermissions` never asks.
-- For Claude Code's own tools, set `permissionMode` (`default`, `acceptEdits` (default), `plan` or
-  `bypassPermissions`) to control what it may do unattended.
+  copy of itself), and delegating runs without asking unless the agent's `toolApproval` says `ask`. Not offered while `permissionMode`
+  is `plan`.
 - **Usage limit:** with *Continue after the Claude Code or Codex usage limit resets* (Settings → Servers), a run that hits
   the limit waits for the reset and then carries on in the same session. Stop gives up. The app must stay open.
 - `model` is passed to Claude Code (empty = its default); `temperature` and the budget are ignored.
@@ -321,17 +327,12 @@ Code harness: the same OctoCoder tools, MCP servers, memory and delegation, appr
 effort, compaction, undo, and continuing after the usage limit. The differences:
 - OctoCoder talks to `codex app-server` (tested with Codex 0.180.0). The session is resumed on the next message.
 - The models offered are the ones Codex lists for your account.
-- `permissionMode` sets Codex's sandbox and approval policy, which apply to its own commands and edits:
-
-  | `permissionMode` | Sandbox | Asks you |
-  | --- | --- | --- |
-  | `default` | read-only | before edits, and when a command needs more than the sandbox allows |
-  | `acceptEdits` | workspace-write | when a command needs more (outside the workspace, network) |
-  | `plan` | read-only | never; nothing can be changed |
-  | `bypassPermissions` | none | never |
-
-- Your `~/.codex/config.toml` still applies, including its own MCP servers. OctoCoder turns off Codex's memories and
-  its `AGENTS.md` loading (OctoCoder handles both), and its sub-agents when the agent has agents to delegate to.
+- **Codex only uses OctoCoder's tools** too: its own shell, file editing, web search, image viewing and sub-agents
+  are switched off, and `permissionMode` works as above.
+- To remove the tools that come with a model (such as `apply_patch`), OctoCoder starts Codex with a copy of its model
+  list (`codex debug models`) without them. If that command fails, the turn fails instead of running with them.
+- The rest of your `~/.codex/config.toml` still applies, but its MCP servers are switched off: add them to OctoCoder
+  instead. OctoCoder also turns off Codex's memories and its `AGENTS.md` loading (OctoCoder handles both).
 
 **AGENTS.md:** every turn, the agent reads `AGENTS.md` from its workspace folder and from each
 parent folder up to the repository root (the folder that contains `.git`). Outside a repository,
@@ -361,7 +362,7 @@ The summary is optional: set `summarize: false` in the agent file (or turn off "
 
 ### Questions the user does not answer
 
-By default an agent that asks you something (`ask_user`, or Claude Code's question tool) waits as long as it takes, and the wait does not count against the `minutes` limit. In the agent's settings you can turn on **Answer for me when I do not reply to a question**, choose how many seconds to wait and edit the automatic answer. It is given to the agent as your reply (as "Other" for choice questions), and the question card shows when it will be sent. In the agent file:
+By default an agent that asks you something (`ask_user`) waits as long as it takes, and the wait does not count against the `minutes` limit. In the agent's settings you can turn on **Answer for me when I do not reply to a question**, choose how many seconds to wait and edit the automatic answer. It is given to the agent as your reply (as "Other" for choice questions), and the question card shows when it will be sent. In the agent file:
 
 ```yaml
 questionTimeout:

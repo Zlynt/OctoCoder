@@ -149,7 +149,7 @@ export function ServersPanel({ servers, defaultServerId, onChange, claudePath, o
         <CliRow
           name="Claude Code"
           command="claude"
-          description={t('Runs agents through the Claude Code CLI, with its own tools and your Claude sign-in. Pick it per agent (“Runs on”), per chat next to the model, or make it the default.')}
+          description={t("Runs agents through the Claude Code CLI, with OctoCoder's tools and your Claude sign-in. Pick it per agent (“Runs on”), per chat next to the model, or make it the default.")}
           models={CLAUDE_MODELS}
           status={claude}
           path={claudePath}
@@ -163,7 +163,7 @@ export function ServersPanel({ servers, defaultServerId, onChange, claudePath, o
         <CliRow
           name="Codex"
           command="codex"
-          description={t('Runs agents through the Codex CLI, with its own tools and your ChatGPT sign-in or API key (run “codex login” once). Pick it per agent (“Runs on”), per chat next to the model, or make it the default.')}
+          description={t("Runs agents through the Codex CLI, with OctoCoder's tools and your ChatGPT sign-in or API key (run “codex login” once). Pick it per agent (“Runs on”), per chat next to the model, or make it the default.")}
           models={codexModels}
           status={codex}
           path={codexPath}

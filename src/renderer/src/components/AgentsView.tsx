@@ -367,9 +367,7 @@ function AgentEditor({
         )}
         {cli && (
           <p className="text-xs text-muted-foreground sm:col-span-2">
-            {harness === 'codex'
-              ? t("Codex runs the turns in the workspace folder, in its sandbox, with its own tools plus OctoCoder's tools and MCP servers. default: reads freely, asks before edits and anything else. acceptEdits: edits and sandboxed commands in the workspace run without asking. plan: read-only, never asks. bypassPermissions: no sandbox, never asks.")
-              : t("Claude Code runs the turns in the workspace folder, with its own tools plus OctoCoder's tools and MCP servers. Tools that need permission ask you in the chat; the mode below changes what needs asking for Claude Code's own tools.")}
+            {t("{name} runs the turns in the workspace folder, with only OctoCoder's tools and MCP servers: its own tools are switched off. default: the tool settings decide what asks. acceptEdits: edit_file and write_file don't ask for files in the workspace. plan: only read-only tools. bypassPermissions: never asks.", { name: cli })}
           </p>
         )}
         <Field label={t('Model')}>

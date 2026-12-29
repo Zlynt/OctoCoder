@@ -1,12 +1,16 @@
 // Codex harness: runs a turn through `codex app-server`, the JSON-RPC protocol (one JSON object per line on
 // stdio) that Codex's IDE extensions use. Unlike `codex exec`, it can ask for approval before a command or an
-// edit. Codex runs its own agent loop and built-in tools in the agent's workspace; we mirror its events (see
-// ChatEngine.loopCodex) and resume its thread on the next message.
+// edit. Codex runs its own agent loop; we mirror its events (see ChatEngine.loopCodex) and resume its thread on
+// the next message. Its built-in tools are switched off (see startCodexWithoutTools): it works only through
+// OctoCoder's, which are served to it over MCP.
 
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { mkdtemp, rename, writeFile } from 'node:fs/promises'
 import os from 'node:os'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
-import type { ClaudePermissionMode, CliModel, PlanUsage, PlanUsageWindow } from '@shared/types'
+import type { CliModel, PlanUsage, PlanUsageWindow } from '@shared/types'
 
 /** An item of a turn (a message, a command, a file change, a tool call). Only the fields we use are typed. */
 export interface CodexItem {
@@ -19,7 +23,6 @@ export interface CodexItem {
   aggregatedOutput?: string | null
   exitCode?: number | null
   status?: string
-  changes?: CodexFileChange[]
   server?: string
   tool?: string
   arguments?: unknown
@@ -27,12 +30,6 @@ export interface CodexItem {
   error?: { message?: string } | null
   query?: string
   path?: string
-}
-
-export interface CodexFileChange {
-  path: string
-  kind: { type: 'add' | 'delete' | 'update'; move_path?: string | null }
-  diff: string
 }
 
 export interface CodexRateLimits {
@@ -47,19 +44,100 @@ interface CodexLimitWindow {
   resetsAt?: number | null
 }
 
-/** How a permission mode (shared with Claude Code) maps to Codex's sandbox and approval policy. */
-export function codexPolicy(mode: ClaudePermissionMode | undefined): { sandbox: string; approvalPolicy: string } {
-  switch (mode) {
-    case 'plan':
-      return { sandbox: 'read-only', approvalPolicy: 'never' }
-    case 'acceptEdits':
-      return { sandbox: 'workspace-write', approvalPolicy: 'on-request' }
-    case 'bypassPermissions':
-      return { sandbox: 'danger-full-access', approvalPolicy: 'never' }
-    default:
-      // Reading is free; edits and anything that needs more than the sandbox gives ask first.
-      return { sandbox: 'read-only', approvalPolicy: 'on-request' }
+/**
+ * For every thread. Codex has no file or command tool left, so its own sandbox only has to refuse: what an agent
+ * may do is decided by OctoCoder's tool settings, approvals and permissionMode.
+ */
+export const CODEX_POLICY = { sandbox: 'read-only', approvalPolicy: 'never' }
+
+/** Thread config that switches off Codex's built-in tools. The ones a model brings are removed by modelCatalog. */
+const NO_BUILTIN_TOOLS = {
+  'features.shell_tool': false,
+  'features.unified_exec': false,
+  'features.view_image': false,
+  'features.image_generation': false,
+  'features.sleep_tool': false,
+  'features.current_time_reminder': false,
+  'features.code_mode': false,
+  'features.code_mode_only': false,
+  'features.multi_agent': false,
+  'features.multi_agent_v2': false,
+  'features.goals': false,
+  'features.apps': false,
+  'features.plugins': false,
+  'features.tool_suggest': false,
+  'features.browser_use': false,
+  'features.computer_use': false,
+  'features.in_app_browser': false,
+  'features.hooks': false,
+  'features.default_mode_request_user_input': false,
+  'tools.experimental_request_user_input.enabled': false,
+  'agents.enabled': false,
+  web_search: 'disabled',
+  // Skills are OctoCoder's too, and the sandbox these describe says nothing about its tools.
+  'skills.include_instructions': false,
+  include_permissions_instructions: false
+}
+
+let catalogDir: Promise<string> | undefined
+
+/**
+ * Codex's model list, rewritten so no model brings tools of its own (apply_patch, code mode, sub-agents, tool
+ * search): no config setting removes those. Returns the file's path, for `model_catalog_json`.
+ */
+async function modelCatalog(command: string): Promise<string> {
+  const stdout = await new Promise<string>((resolve, reject) => {
+    execFile(command, ['debug', 'models'], { maxBuffer: 32 * 1024 * 1024, timeout: 30000, cwd: os.tmpdir() }, (err, out) =>
+      err ? reject(err) : resolve(out)
+    )
+  })
+  const catalog = JSON.parse(stdout)
+  for (const model of catalog.models) {
+    delete model.apply_patch_tool_type
+    delete model.tool_mode
+    delete model.multi_agent_version
+    model.experimental_supported_tools = []
+    model.supports_search_tool = false
+    model.shell_type = 'disabled'
   }
+  const dir = await (catalogDir ??= mkdtemp(path.join(os.tmpdir(), 'octocoder-codex-')))
+  const file = path.join(dir, 'models.json')
+  const draft = `${file}.${randomUUID()}`
+  await writeFile(draft, JSON.stringify(catalog))
+  await rename(draft, file) // another chat may be reading it
+  return file
+}
+
+/**
+ * Starts `codex app-server` for a chat and returns the thread config that leaves Codex without its built-in
+ * tools and without the MCP servers of the user's own Codex config. Fails rather than run with them.
+ */
+export async function startCodexWithoutTools(
+  command: string,
+  cwd: string,
+  handlers: CodexHandlers
+): Promise<{ client: CodexClient; config: Record<string, unknown>; mcpOff: Record<string, { enabled: false }> }> {
+  const bin = command.trim() || 'codex'
+  let catalog: string
+  try {
+    catalog = await modelCatalog(bin)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw notInstalled(bin)
+    throw new Error(`Could not switch off Codex's own tools (\`${bin} debug models\` failed): ${(err as Error).message.slice(0, 300)}`)
+  }
+  const client = await CodexClient.start(bin, cwd, handlers, ['-c', `model_catalog_json=${JSON.stringify(catalog)}`])
+  try {
+    const current = await client.request('config/read', { cwd })
+    const mcpOff = Object.fromEntries(Object.keys(current?.config?.mcp_servers ?? {}).map((name) => [name, { enabled: false as const }]))
+    return { client, config: NO_BUILTIN_TOOLS, mcpOff }
+  } catch (err) {
+    client.close()
+    throw err
+  }
+}
+
+function notInstalled(command: string): Error {
+  return new Error(`Could not run "${command}". Install Codex (https://developers.openai.com/codex/cli) or set its path in Settings.`)
 }
 
 export interface CodexHandlers {
@@ -78,8 +156,8 @@ export class CodexClient {
   /** Rejects when the process ends; never resolves. */
   readonly closed: Promise<never>
 
-  private constructor(command: string, cwd: string, handlers: CodexHandlers) {
-    this.child = spawn(command, ['app-server'], { cwd, stdio: 'pipe', env: process.env })
+  private constructor(command: string, cwd: string, handlers: CodexHandlers, args: string[]) {
+    this.child = spawn(command, ['app-server', ...args], { cwd, stdio: 'pipe', env: process.env })
     this.child.stderr.on('data', (d) => {
       this.stderr = (this.stderr + d).slice(-4000)
     })
@@ -94,7 +172,7 @@ export class CodexClient {
       this.child.once('error', (err: NodeJS.ErrnoException) =>
         fail(
           err.code === 'ENOENT'
-            ? new Error(`Could not run "${command}". Install Codex (https://developers.openai.com/codex/cli) or set its path in Settings.`)
+            ? notInstalled(command)
             : err
         )
       )
@@ -109,8 +187,8 @@ export class CodexClient {
   }
 
   /** Starts the process and does the handshake. */
-  static async start(command: string, cwd: string, handlers: CodexHandlers = {}): Promise<CodexClient> {
-    const client = new CodexClient(command.trim() || 'codex', cwd, handlers)
+  static async start(command: string, cwd: string, handlers: CodexHandlers = {}, args: string[] = []): Promise<CodexClient> {
+    const client = new CodexClient(command.trim() || 'codex', cwd, handlers, args)
     try {
       await client.request('initialize', {
         clientInfo: { name: 'octocoder', title: 'OctoCoder', version: '1.0.0' },

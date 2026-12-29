@@ -19,7 +19,7 @@ import { addNode, addToGraph, emptyKnowledge, formatKnowledge, listNodes, nodeDe
 import { parseToolArgs, resolveTool, validateArgs } from './toolArgs'
 import { PERMISSION_SERVER_NAME, registerPermissionHandler, type ExtraTools, type PermissionDecision, type PermissionRequest } from './permissionServer'
 import { blockImages, blockText, streamClaudeCode, type ClaudeBlock } from './claudeCode'
-import { CodexClient, codexPolicy, limitReset, type CodexFileChange, type CodexItem, type CodexRateLimits } from './codex'
+import { CODEX_POLICY, limitReset, startCodexWithoutTools, type CodexClient, type CodexItem, type CodexRateLimits } from './codex'
 import { expandHome, resolvePath, splitToolOutput, toOpenAI, toolPermission, truncate, type Tool, type ToolContext } from './tools'
 import { ChatStore, DEFAULT_TITLE, uid } from './store'
 import { deferTools } from './toolSearch'
@@ -78,10 +78,6 @@ const NO_WORKSPACE_CHANGES = new Set(['ask_user', 'remember', 'forget', 'browser
 
 /** Prefix of our MCP server's tools as the CLIs name them. */
 const OCTO_MCP_PREFIX = `mcp__${PERMISSION_SERVER_NAME}__`
-/** Claude Code's own sub-agent tools (named Task in older versions). They are switched off when the agent has OctoCoder agents to delegate to. */
-const CLAUDE_BUILTIN_SUBAGENTS = ['Task', 'Agent']
-/** Claude Code's built-in tools, all switched off while it writes a summary. */
-const CLAUDE_BUILTIN_TOOLS = ['Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Read', 'Glob', 'Grep', 'WebFetch', 'WebSearch', 'TodoWrite', ...CLAUDE_BUILTIN_SUBAGENTS]
 /** An MCP tool call may take this long (a delegated agent can work for a while). */
 const DELEGATION_TIMEOUT_MS = 60 * 60_000
 /** A delegated agent may also wait out a weekly usage limit. */
@@ -1244,7 +1240,7 @@ export class ChatEngine {
     const lastUser = chat.messages.findLast((m) => m.role === 'user')
     if (!lastUser) return
     const workspace = path.resolve(expandHome(agent.workspaceDir || settings.workspaceDir))
-    // The CLI runs its own tools, so snapshot the workspace up front (nothing to undo when it only plans).
+    // Snapshot the workspace up front (nothing to undo when it only plans).
     if (agent.permissionMode !== 'plan') await this.ensureCheckpoint(chat, workspace, true)
 
     // Where the pictures are, for an agent that can hand them to another one.
@@ -1332,6 +1328,13 @@ export class ChatEngine {
     ]
     // OctoCoder's own tools and MCP servers, served over the same MCP server (mcp__octo__<name>). They run
     // here, as for other agents: same tool settings, approval, diffs, undo and pictures.
+    /** acceptEdits: edits in the workspace run without asking, unless the agent says to ask. */
+    const acceptedEdit = (name: string, args: Record<string, unknown>): boolean =>
+      agent.permissionMode === 'acceptEdits' &&
+      (name === 'edit_file' || name === 'write_file') &&
+      agent.toolApproval?.[name] !== 'ask' &&
+      typeof args.path === 'string' &&
+      !path.relative(workspace, resolvePath(args.path, workspace)).startsWith('..')
     const appTools = this.appTools(agent).filter(
       (t) => (agent.permissionMode !== 'plan' || isReadOnly(t)) && !memTools.some((m) => m.name === t.name)
     )
@@ -1370,7 +1373,8 @@ export class ChatEngine {
                 ran.add(card.id)
                 card.name = app.name
                 card.args = JSON.stringify(args)
-                await this.runTool(chat, card, [app], signal, guard, false, agent.permissionMode === 'bypassPermissions')
+                const unattended = agent.permissionMode === 'bypassPermissions' || acceptedEdit(app.name, args)
+                await this.runTool(chat, card, [app], signal, guard, false, unattended)
                 if (card.status !== 'done') throw new Error(card.content)
                 const images = (card.images ?? []).flatMap((ref) => {
                   const img = this.deps.images.load(ref.id)
@@ -1409,6 +1413,7 @@ export class ChatEngine {
 
     const delegationRunsFreely = (tool: Tool): boolean => {
       // Same rule as for other agents: delegating runs without asking unless the agent or Settings say to ask.
+      if (agent.permissionMode === 'bypassPermissions') return true
       const override = agent.toolApproval?.[tool.name]
       return override ? override === 'auto' : toolPermission(settings, tool).autoApprove
     }
@@ -1529,35 +1534,6 @@ export class ChatEngine {
         return { allow: true }
       }
 
-      if (req.toolName === 'AskUserQuestion') {
-        // Claude Code's question tool: show each question in the card and hand the answers back
-        // through updatedInput (a map of question text -> chosen label(s)).
-        const raw = Array.isArray(req.input.questions) ? (req.input.questions as any[]) : []
-        const answers: Record<string, string> = {}
-        for (const q of raw) {
-          const text = String(q?.question ?? '')
-          const options: string[] = Array.isArray(q?.options)
-            ? q.options.map((o: any) => String(typeof o === 'string' ? o : (o?.label ?? ''))).filter(Boolean)
-            : []
-          const question: UserQuestion = options.length
-            ? { kind: q?.multiSelect ? 'multiple' : 'select', question: text, options }
-            : { kind: 'text', question: text }
-          const answer = await this.askUser(chat, card, question, signal)
-          if (!answer || signal.aborted) {
-            card.status = 'cancelled'
-            card.content = 'The user skipped the question.'
-            this.changed(chat, card)
-            return { allow: false, message: 'The user dismissed the question without answering.' }
-          }
-          const parts = [...(answer.selected ?? []), ...(answer.other?.trim() ? [answer.other.trim()] : [])]
-          if (answer.text?.trim()) parts.push(answer.text.trim())
-          answers[text] = parts.join(', ')
-        }
-        card.status = 'running'
-        this.changed(chat, card)
-        return { allow: true, updatedInput: { ...req.input, answers } }
-      }
-
       const refusal = await this.approveCliCall(chat, card, req.toolName, signal)
       if (refusal === 'cancel') return { allow: false, message: 'The user stopped this run.' }
       if (refusal) return { allow: false, message: 'The user declined this tool call. Do not retry it; ask what to do instead.' }
@@ -1576,10 +1552,7 @@ export class ChatEngine {
           delegationNote(delegates, this.deps.getAgents())
         ).trim(),
         model: this.modelFor(chat, agent),
-        permissionMode: agent.permissionMode,
         permissionMcpConfig: permission.mcpConfig,
-        // Claude Code's own sub-agents would bypass the chats, limits and rules above: use ours instead.
-        disallowedTools: delegates.length ? CLAUDE_BUILTIN_SUBAGENTS : undefined,
         toolTimeoutMs: delegates.length || bridged.size ? turn.toolTimeoutMs : undefined,
         effort: chat.effort ?? agent.effort,
         sessionId: chat.claudeSessionId,
@@ -1655,7 +1628,7 @@ export class ChatEngine {
   private async loopCodex(chat: Chat, agent: AgentDefinition, signal: AbortSignal): Promise<void> {
     const turn = await this.cliTurn(chat, agent, signal, true)
     if (!turn) return
-    const { settings, workspace, toolMsgs, waiters, ran, addCard, addToolCall, delegates, memTools, bridged, extra } = turn
+    const { settings, workspace, toolMsgs, ran, addToolCall, delegates, memTools, bridged, extra } = turn
     const tools = extra ? await registerPermissionHandler(undefined, extra) : undefined
 
     const instructions = (
@@ -1667,19 +1640,17 @@ export class ChatEngine {
     const params = {
       cwd: workspace,
       model: this.modelFor(chat, agent),
-      ...codexPolicy(agent.permissionMode),
-      config: {
-        // OctoCoder adds AGENTS.md (per agent) and keeps the memory itself.
-        project_doc_max_bytes: 0,
-        'features.memories': false,
-        // Codex's own sub-agents would bypass the chats, limits and rules of OctoCoder's: use ours instead.
-        ...(delegates.length ? { 'features.multi_agent': false, 'features.multi_agent_v2': false } : {}),
-        // These ask in OctoCoder when they need to (see runTool and cliTurn), so Codex must not.
-        ...(tools
-          ? { mcp_servers: { [PERMISSION_SERVER_NAME]: { url: tools.url, default_tools_approval_mode: 'approve', tool_timeout_sec: turn.toolTimeoutMs / 1000 } } }
-          : {})
-      }
+      ...CODEX_POLICY
     }
+    const threadConfig = {
+      // OctoCoder adds AGENTS.md (per agent) and keeps the memory itself.
+      project_doc_max_bytes: 0,
+      'features.memories': false
+    }
+    /** OctoCoder's tools. They ask in OctoCoder when they need to (see runTool and cliTurn), so Codex must not. */
+    const octoServers = tools
+      ? { [PERMISSION_SERVER_NAME]: { url: tools.url, default_tools_approval_mode: 'approve', tool_timeout_sec: turn.toolTimeoutMs / 1000 } }
+      : {}
 
     let threadId = ''
     let turnId = ''
@@ -1711,11 +1682,6 @@ export class ChatEngine {
       if (!call) return
       const current = turn.current() ?? turn.open(item.id)
       addToolCall(current, { type: 'tool_use', id: item.id, name: call.name, input: call.args })
-      const card = toolMsgs.get(item.id)
-      if (card && item.changes) {
-        card.diff = codexDiff(item.changes)
-        this.changed(chat, card)
-      }
     }
     const endCall = (item: CodexItem): void => {
       const call = codexCall(item)
@@ -1771,74 +1737,8 @@ export class ChatEngine {
       }
     }
 
-    const card = async (id: string, name: string, args: Record<string, unknown>): Promise<ToolMessage> => {
-      const found = await this.cliCard(toolMsgs, waiters, id)
-      const tm = found ?? addCard(id, name, args)
-      // What the approval is about (why it wants more, which host) belongs on the card.
-      tm.args = JSON.stringify({ ...args, ...JSON.parse(tm.args), ...pickDefined(args, ['reason', 'network']) })
-      return tm
-    }
-    const decide = async (tm: ToolMessage, key: string): Promise<'accept' | 'decline' | 'cancel'> => {
-      const refusal = await this.approveCliCall(chat, tm, key, signal)
-      return refusal === 'deny' ? 'decline' : (refusal ?? 'accept')
-    }
-    const onRequest = async (method: string, p: any): Promise<unknown> => {
-      switch (method) {
-        case 'item/commandExecution/requestApproval': {
-          const network = p.networkApprovalContext
-          const tm = await card(p.itemId, 'shell', {
-            command: p.command ?? undefined,
-            reason: p.reason ?? undefined,
-            network: network ? `${network.protocol}://${network.host}` : undefined
-          })
-          return { decision: await decide(tm, 'shell') }
-        }
-        case 'item/fileChange/requestApproval': {
-          const tm = await card(p.itemId, 'apply_patch', { reason: p.reason ?? undefined })
-          return { decision: await decide(tm, 'apply_patch') }
-        }
-        case 'item/permissions/requestApproval': {
-          const tm = await card(p.itemId, 'request_permissions', { reason: p.reason ?? undefined, permissions: p.permissions })
-          const decision = await decide(tm, 'request_permissions')
-          if (tm.status === 'running') {
-            tm.status = 'done'
-            this.changed(chat, tm)
-          }
-          return { permissions: decision === 'accept' ? pickDefined(p.permissions ?? {}, ['network', 'fileSystem']) : {}, scope: 'turn' }
-        }
-        case 'mcpServer/elicitation/request': {
-          // A tool of an MCP server from the user's own Codex config wants approval. Forms are not supported.
-          if (p._meta?.codex_approval_kind !== 'mcp_tool_call') return { action: 'decline', content: null, _meta: null }
-          const name = `mcp__${p.serverName}__${p._meta.tool_name ?? 'tool'}`
-          const tm =
-            [...toolMsgs.values()].find((t) => t.name === name && t.status === 'running') ??
-            addCard(`call_${uid()}`, name, p._meta.tool_params)
-          const decision = await decide(tm, name)
-          return { action: decision === 'accept' ? 'accept' : decision, content: decision === 'accept' ? {} : null, _meta: null }
-        }
-        case 'item/tool/requestUserInput': {
-          const tm = await card(p.itemId, 'ask_user', {})
-          const answers: Record<string, { answers: string[] }> = {}
-          for (const q of p.questions ?? []) {
-            const options: string[] = (q.options ?? []).map((o: any) => String(o.label ?? o))
-            const question: UserQuestion = options.length
-              ? { kind: 'select', question: q.question, options }
-              : { kind: 'text', question: q.question }
-            const answer = await this.askUser(chat, tm, question, signal)
-            if (!answer || signal.aborted) break
-            answers[q.id] = { answers: [...(answer.selected ?? []), answer.other?.trim(), answer.text?.trim()].filter((a): a is string => !!a) }
-          }
-          tm.status = 'done'
-          this.changed(chat, tm)
-          return { answers }
-        }
-        default:
-          throw new Error(`OctoCoder does not handle ${method}`)
-      }
-    }
-
     let client: CodexClient | undefined
-    /** Ends the turn when the user presses Stop: ask Codex to (it stops its commands), then end the process. */
+    /** Ends the turn when the user presses Stop: ask Codex to, then end the process. */
     const stop = () => {
       const running = client
       // Before the turn started there is nothing to interrupt: ending the process also fails a pending request.
@@ -1847,13 +1747,15 @@ export class ChatEngine {
       void Promise.race([interrupt, new Promise((r) => setTimeout(r, 2000))]).then(ended)
     }
     try {
-      client = await CodexClient.start(settings.codexPath, workspace, { onNotification, onRequest })
+      const codex = await startCodexWithoutTools(settings.codexPath, workspace, { onNotification })
+      client = codex.client
+      const threadParams = { ...params, config: { ...codex.config, ...threadConfig, mcp_servers: { ...codex.mcpOff, ...octoServers } } }
       signal.addEventListener('abort', stop)
       if (!signal.aborted) {
         let resumed = false
-        if (chat.codexThreadId) {
+        if (chat.codexThreadId && chat.codexToolsOff) {
           try {
-            await client.request('thread/resume', { threadId: chat.codexThreadId, excludeTurns: true, developerInstructions: instructions, ...params })
+            await client.request('thread/resume', { threadId: chat.codexThreadId, excludeTurns: true, developerInstructions: instructions, ...threadParams })
             threadId = chat.codexThreadId
             resumed = true
           } catch (err) {
@@ -1862,9 +1764,10 @@ export class ChatEngine {
           }
         }
         if (!resumed) {
-          const started = await client.request('thread/start', { developerInstructions: instructions, ...params })
+          const started = await client.request('thread/start', { developerInstructions: instructions, ...threadParams })
           threadId = started.thread.id
           chat.codexThreadId = threadId
+          chat.codexToolsOff = true
           chat.codexInstructions = instructionsHash
         } else if (chat.codexInstructions !== instructionsHash) {
           // A resumed thread keeps the instructions it started with: add the current ones.
@@ -2462,8 +2365,6 @@ export class ChatEngine {
       cwd: path.resolve(expandHome(agent.workspaceDir || settings.workspaceDir)),
       prompt: input,
       model: this.modelFor(chat, agent),
-      permissionMode: 'plan',
-      disallowedTools: CLAUDE_BUILTIN_TOOLS,
       effort: chat.effort ?? agent.effort,
       sessionId: chat.claudeSessionId,
       signal
@@ -2485,7 +2386,7 @@ export class ChatEngine {
     return result ?? streamedText
   }
 
-  /** Summary from Codex: continues its thread (it holds the whole history), read-only and without OctoCoder's tools. */
+  /** Summary from Codex: continues its thread (it holds the whole history), with no tools at all. */
   private async summarizeWithCodex(
     chat: Chat,
     agent: AgentDefinition,
@@ -2495,12 +2396,12 @@ export class ChatEngine {
     signal: AbortSignal
   ): Promise<string> {
     const workspace = path.resolve(expandHome(agent.workspaceDir || settings.workspaceDir))
-    const params = { cwd: workspace, model: this.modelFor(chat, agent), ...codexPolicy('plan'), config: { 'features.memories': false } }
+    const params = { cwd: workspace, model: this.modelFor(chat, agent), ...CODEX_POLICY }
     let text = ''
     let failure: string | undefined
     let ended!: () => void
     const completed = new Promise<void>((resolve) => (ended = resolve))
-    const client = await CodexClient.start(settings.codexPath, workspace, {
+    const { client, config, mcpOff } = await startCodexWithoutTools(settings.codexPath, workspace, {
       onNotification: (method, p) => {
         if (method === 'item/agentMessage/delta' || method === 'item/reasoning/summaryTextDelta') {
           const content = method === 'item/agentMessage/delta' ? (p.delta ?? '') : ''
@@ -2517,19 +2418,20 @@ export class ChatEngine {
       }
     })
     signal.addEventListener('abort', ended)
+    const threadParams = { ...params, config: { ...config, 'features.memories': false, mcp_servers: mcpOff } }
     try {
       let input = prompt
-      let threadId = chat.codexThreadId
+      let threadId = chat.codexToolsOff ? chat.codexThreadId : undefined
       if (threadId) {
         try {
-          await client.request('thread/resume', { threadId, excludeTurns: true, ...params })
+          await client.request('thread/resume', { threadId, excludeTurns: true, ...threadParams })
         } catch (err) {
           if (!/no rollout found|not found/i.test((err as Error).message)) throw err
           threadId = undefined
         }
       }
       if (!threadId) {
-        threadId = (await client.request('thread/start', params)).thread.id
+        threadId = (await client.request('thread/start', threadParams)).thread.id
         input = `The conversation so far:\n${transcript(chat.messages)}\n\n${prompt}`
       }
       if (signal.aborted) return ''
@@ -2835,20 +2737,10 @@ function bridgedName(name: string, index: number): string {
 
 /** A Codex item that is a tool call, as the name and arguments its card shows. */
 function codexCall(item: CodexItem): { name: string; args: Record<string, unknown> } | undefined {
-  switch (item.type) {
-    case 'commandExecution':
-      return { name: 'shell', args: { command: item.command } }
-    case 'fileChange':
-      return { name: 'apply_patch', args: { path: (item.changes ?? []).map((c) => c.path).join(', ') || undefined } }
-    case 'mcpToolCall':
-      return {
-        name: item.server === PERMISSION_SERVER_NAME ? `${OCTO_MCP_PREFIX}${item.tool}` : `mcp__${item.server}__${item.tool}`,
-        args: (item.arguments ?? {}) as Record<string, unknown>
-      }
-    case 'webSearch':
-      return { name: 'web_search', args: { query: item.query } }
-    case 'imageView':
-      return { name: 'view_image', args: { path: item.path } }
+  if (item.type !== 'mcpToolCall') return
+  return {
+    name: item.server === PERMISSION_SERVER_NAME ? `${OCTO_MCP_PREFIX}${item.tool}` : `mcp__${item.server}__${item.tool}`,
+    args: (item.arguments ?? {}) as Record<string, unknown>
   }
 }
 
@@ -2856,46 +2748,20 @@ function codexCall(item: CodexItem): { name: string; args: Record<string, unknow
 function codexResult(item: CodexItem): { text: string; failed: boolean; images: Array<{ mimeType: string; data: string }> } {
   const parts = item.result?.content ?? []
   const images = parts.flatMap((c) => (c.type === 'image' && c.data ? [{ mimeType: c.mimeType ?? 'image/png', data: c.data }] : []))
-  let text = item.error?.message ?? parts.map((c) => c.text ?? '').filter(Boolean).join('\n')
-  if (item.type === 'commandExecution') {
-    text = item.aggregatedOutput ?? ''
-    if (item.exitCode) text = `${text}${text.endsWith('\n') || !text ? '' : '\n'}Exit code ${item.exitCode}`
-  } else if (item.type === 'fileChange') text = item.status === 'completed' ? 'Applied.' : 'The changes were not applied.'
-  else if (item.type === 'webSearch') text = 'Searched.'
-  return { text, images, failed: item.status === 'failed' || item.status === 'declined' || !!item.error }
+  const text = item.error?.message ?? parts.map((c) => c.text ?? '').filter(Boolean).join('\n')
+  return { text, images, failed: item.status === 'failed' || !!item.error }
 }
 
-/** Codex's file changes as one diff: it sends the whole text for new and deleted files, hunks for edits. */
-function codexDiff(changes: CodexFileChange[]): string {
-  return changes
-    .map((c) => {
-      const moved = c.kind.type === 'update' ? c.kind.move_path : undefined
-      const head = `--- ${c.path}\n+++ ${moved || c.path}\n`
-      if (c.kind.type === 'update') return head + c.diff.replace(/\n$/, '')
-      const sign = c.kind.type === 'add' ? '+' : '-'
-      return `${head}@@ @@\n${c.diff.replace(/\n$/, '').split('\n').map((l) => sign + l).join('\n')}`
-    })
-    .join('\n')
-}
-
-/** The named properties of an object that have a value. */
-function pickDefined(from: Record<string, unknown>, keys: string[]): Record<string, unknown> {
-  return Object.fromEntries(keys.flatMap((k) => (from[k] === undefined || from[k] === null ? [] : [[k, from[k]]])))
-}
-
-/** Claude Code loads MCP tools on demand: name OctoCoder's, so the model knows they are there. */
+/** The CLI's own tools are off: name OctoCoder's, so the model uses them. */
 function appToolsNote(names: string[]): string {
   if (!names.length) return ''
   return (
-    '\n\nOctoCoder also gives you these tools, from the app and its MCP servers. Use them for what your built-in tools cannot do, such as driving a browser:\n' +
+    '\n\nThese are your tools, from OctoCoder and its MCP servers. Your own shell, file and web tools are switched off: use these to read and change files and to run commands:\n' +
     names.map((n) => `${OCTO_MCP_PREFIX}${n}`).join(', ')
   )
 }
 
-/**
- * Tells a Claude Code agent which agents it can hand tasks to. Claude Code loads MCP tools on demand, so
- * without this the model may never look for them.
- */
+/** Tells a CLI agent which agents it can hand tasks to. */
 function delegationNote(delegates: Tool[], agents: AgentDefinition[]): string {
   if (!delegates.length) return ''
   const lines = delegates.map((t) => {
@@ -2903,7 +2769,7 @@ function delegationNote(delegates: Tool[], agents: AgentDefinition[]): string {
     return `- ${OCTO_MCP_PREFIX}${t.name}: ${sub?.name ?? t.agentId}${sub?.description ? ` (${sub.description})` : ''}`
   })
   return (
-    '\n\nOther agents you can delegate tasks to. Each is a tool; call it with a complete, self-contained "task" (the agent works in its own chat and cannot see this conversation) and you get its final answer. Use these instead of any built-in sub-agent tool:\n' +
+    '\n\nOther agents you can delegate tasks to. Each is a tool; call it with a complete, self-contained "task" (the agent works in its own chat and cannot see this conversation) and you get its final answer:\n' +
     lines.join('\n')
   )
 }

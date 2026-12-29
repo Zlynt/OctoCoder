@@ -187,6 +187,8 @@ export interface Chat {
   codexThreadId?: string
   /** Hash of the instructions the Codex thread last received: it keeps them, so changes are sent again. */
   codexInstructions?: string
+  /** The Codex thread was started with Codex's own tools switched off. An older one is not resumed: its history still lists them. */
+  codexToolsOff?: boolean
   /** Thinking effort for this chat's replies. */
   effort?: ThinkingEffort
   /** Model for this chat's replies; the agent's / default model when unset. */
@@ -527,13 +529,13 @@ export interface AgentDefinition {
   /** Add AGENTS.md files from the workspace to the system prompt (default true). */
   readAgentsMd?: boolean
   /**
-   * "claude-code" runs the agent through the Claude Code CLI, which uses its own built-in tools,
-   * plus OctoCoder's tools, MCP servers and delegation; "codex" does the same with the Codex CLI. Default "openai".
+   * "claude-code" runs the agent through the Claude Code CLI and "codex" through the Codex CLI, both with only
+   * OctoCoder's tools, MCP servers and delegation. Default "openai".
    */
   harness?: AgentHarness
   /** Default thinking effort for this agent's chats; a chat can override it. */
   effort?: ThinkingEffort
-  /** CLI harnesses: what the CLI's own tools may do without asking (default "default"). Codex: see codexPolicy. */
+  /** CLI harnesses: what may run without asking (default "default"); acceptEdits covers edits in the workspace. */
   permissionMode?: ClaudePermissionMode
 }
 
